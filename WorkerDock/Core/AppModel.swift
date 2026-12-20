@@ -415,11 +415,57 @@ final class AppModel {
     }
 
     /// Worker names aren't unique across folders; add the folder when two projects share one.
+    /// A repo with one Worker in a subfolder (analytics/cloudflare → "dash") is shown by the repo's name.
     func displayName(_ p: Project) -> String {
+        if let repo = soleWorkerRepo(p) { return (repo as NSString).lastPathComponent }
         guard projects.contains(where: { $0.id != p.id && $0.name == p.name }) else { return p.name }
         let parts = p.path.split(separator: "/").suffix(2).joined(separator: "/")
         return "\(p.name)  (\(parts))"
     }
+
+    /// The repo folder when `p` is the only visible Worker in it and lives in a subfolder of it.
+    func soleWorkerRepo(_ p: Project) -> String? {
+        guard let repo = infos[p.id]?.repoRoot, repo != p.path,
+              !visibleProjects.contains(where: { $0.id != p.id && infos[$0.id]?.repoRoot == repo }) else { return nil }
+        return repo
+    }
+
+    /// Projects in display order, with Workers of one git checkout gathered into a group.
+    /// A checkout with one Worker stays a single entry. Used by the sidebar and the menu bar.
+    func groupedEntries(_ list: [Project]) -> [ProjectEntry] {
+        var byRepo: [String: [Project]] = [:]
+        for p in list { if let r = infos[p.id]?.repoRoot { byRepo[r, default: []].append(p) } }
+        var entries: [ProjectEntry] = []
+        var placed = Set<String>()
+        for p in list {
+            if let r = infos[p.id]?.repoRoot, let members = byRepo[r], members.count > 1 {
+                if placed.insert(r).inserted { entries.append(.group(ProjectGroup(repo: r, projects: members))) }
+            } else {
+                entries.append(.single(p))
+            }
+        }
+        return entries.sorted {
+            sortName($0).localizedCaseInsensitiveCompare(sortName($1)) == .orderedAscending
+        }
+    }
+
+    private func sortName(_ e: ProjectEntry) -> String {
+        switch e {
+        case .group(let g): return g.name
+        case .single(let p): return displayName(p)
+        }
+    }
+
+    /// One status for a group: error beats starting beats running beats stopped.
+    func groupStatus(_ g: ProjectGroup) -> ProjectStatus {
+        let all = g.projects.map { runtime($0.id).status }
+        if let e = all.first(where: { if case .error = $0 { return true }; return false }) { return e }
+        if all.contains(.starting) { return .starting }
+        if all.contains(.running) { return .running }
+        return .stopped
+    }
+
+    func runningCount(in g: ProjectGroup) -> Int { g.projects.filter { runtime($0.id).status.isActive }.count }
 
     private func updateWatcher() {
         watcher?.stop()

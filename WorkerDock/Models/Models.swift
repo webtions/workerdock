@@ -366,3 +366,22 @@ struct RunningRecord: Codable {
     var pid: Int32
     var startSec: UInt64
 }
+
+/// Workers that live in one git checkout (a monorepo), shown together.
+struct ProjectGroup: Identifiable, Hashable {
+    var repo: String
+    var projects: [Project]
+    var id: String { "repo:" + repo }
+    var name: String { (repo as NSString).lastPathComponent }
+}
+
+enum ProjectEntry: Identifiable {
+    case single(Project)
+    case group(ProjectGroup)
+    var id: String {
+        switch self {
+        case .single(let p): return p.id
+        case .group(let g): return g.id
+        }
+    }
+}

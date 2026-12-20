@@ -98,11 +98,11 @@ struct SidebarView: View {
         @Bindable var model = model
         let projects = filtered
         let favorites = projects.filter { $0.isFavorite }
-        let running = projects.filter { !$0.isFavorite && model.runtime($0.id).status.isActive }
-        let others = projects.filter { !$0.isFavorite && !model.runtime($0.id).status.isActive }
+        let rest = projects.filter { !$0.isFavorite }
         // While searching, show matches flat so nothing hides inside a closed group.
-        let items = query.isEmpty ? grouped(others) : others.map { SidebarItem.project($0, nested: false) }
-        let visibleIDs = (favorites + running).map(\.id) + items.compactMap(\.projectID)
+        let items: [SidebarItem] = query.isEmpty ? flatten(model.groupedEntries(rest)) : rest.map { .project($0, nested: false) }
+        let visibleIDs = favorites.map(\.id) + items.compactMap(\.projectID)
+        let activeIDs = projects.filter { model.runtime($0.id).status.isActive }.map(\.id)
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
@@ -110,18 +110,13 @@ struct SidebarView: View {
                     sectionHeader("Favorites", count: favorites.count)
                     ForEach(favorites) { row($0) }
                 }
-                if !running.isEmpty {
-                    sectionHeader("Running", count: running.count)
-                    ForEach(running) { row($0) }
-                }
-                if !others.isEmpty {
-                    sectionHeader(running.isEmpty && favorites.isEmpty ? "Projects" : "Stopped", count: others.count)
+                if !items.isEmpty {
+                    // The count matches the rows shown when groups are closed.
+                    sectionHeader("Projects", count: items.filter(\.isTopLevel).count)
                     ForEach(items) { item in
                         switch item {
-                        case let .group(repo, name, count):
-                            RepoGroupRow(name: name, count: count, open: expanded.contains(repo), hoveredID: $hoveredID, id: "repo:" + repo) {
-                                toggle(repo)
-                            }
+                        case .group(let g):
+                            RepoGroupRow(group: g, open: expanded.contains(g.repo), hoveredID: $hoveredID) { toggle(g.repo) }
                         case let .project(p, nested):
                             row(p).padding(.leading, nested ? Space.l : 0)
                         }
@@ -130,13 +125,17 @@ struct SidebarView: View {
             }
             .padding(.horizontal, Space.s)
             .padding(.bottom, Space.m)
-            .animation(.easeOut(duration: 0.2), value: (favorites + running).map(\.id))
+            .animation(.easeOut(duration: 0.2), value: items.map(\.id))
         }
         .scrollContentBackground(.hidden)
         .background(Brand.sidebar)
         .onHover { if !$0 { hoveredID = nil } }
         .onChange(of: visibleIDs) { _, _ in hoveredID = nil }
         .onChange(of: model.selection, initial: true) { _, id in openGroup(containing: id) }
+        // A Worker that starts (here, from the menu bar or a terminal) opens its group so it's in view.
+        .onChange(of: activeIDs) { old, new in
+            for id in Set(new).subtracting(old) { openGroup(containing: id) }
+        }
         .focusable()
         .focusEffectDisabled()
         .onMoveCommand { direction in
@@ -161,28 +160,14 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
     }
 
-    /// Projects from one git checkout with two or more Workers collapse under the checkout's name.
-    /// A checkout with a single Worker stays a plain row, as before.
-    private func grouped(_ list: [Project]) -> [SidebarItem] {
-        var byRepo: [String: [Project]] = [:]
-        for p in list { if let r = model.info(p.id)?.repoRoot { byRepo[r, default: []].append(p) } }
-        var entries: [(sortName: String, items: [SidebarItem])] = []
-        var placed = Set<String>()
-        for p in list {
-            if let r = model.info(p.id)?.repoRoot, let members = byRepo[r], members.count > 1 {
-                guard !placed.contains(r) else { continue }
-                placed.insert(r)
-                let name = (r as NSString).lastPathComponent
-                var items = [SidebarItem.group(repo: r, name: name, count: members.count)]
-                if expanded.contains(r) { items += members.map { .project($0, nested: true) } }
-                entries.append((name, items))
-            } else {
-                entries.append((model.displayName(p), [.project(p, nested: false)]))
+    private func flatten(_ entries: [ProjectEntry]) -> [SidebarItem] {
+        entries.flatMap { e -> [SidebarItem] in
+            switch e {
+            case .single(let p): return [.project(p, nested: false)]
+            case .group(let g):
+                return [.group(g)] + (expanded.contains(g.repo) ? g.projects.map { .project($0, nested: true) } : [])
             }
         }
-        return entries
-            .sorted { $0.sortName.localizedCaseInsensitiveCompare($1.sortName) == .orderedAscending }
-            .flatMap(\.items)
     }
 
     private func toggle(_ repo: String) {
@@ -191,10 +176,10 @@ struct SidebarView: View {
         withAnimation(.easeOut(duration: 0.15)) { expandedRaw = set.sorted().joined(separator: "\n") }
     }
 
-    /// Selecting a project (at launch, from the menu bar or with the arrow keys) opens its group, so it's never hidden.
+    /// Opens the group holding this project, so a selected or starting Worker is never hidden.
     private func openGroup(containing id: String?) {
         guard let id, let repo = model.info(id)?.repoRoot, !expanded.contains(repo),
-              model.visibleProjects.filter({ model.info($0.id)?.repoRoot == repo }).count > 1 else { return }
+              model.visibleProjects.filter({ !$0.isFavorite && model.info($0.id)?.repoRoot == repo }).count > 1 else { return }
         toggle(repo)
     }
 
@@ -336,7 +321,10 @@ struct SidebarRow: View {
         switch rt.status {
         case .starting: return "Starting…"
         case .error: return "Failed to start"
-        default: return ProjectKind.primary(info).name
+        default:
+            let kind = ProjectKind.primary(info).name
+            // The row shows the repo's name; say which Worker it runs.
+            return model.soleWorkerRepo(project) != nil ? "\(project.name) · \(kind)" : kind
         }
     }
 }
@@ -360,46 +348,59 @@ struct SidebarContextMenu: View {
 }
 
 enum SidebarItem: Identifiable {
-    case group(repo: String, name: String, count: Int)
+    case group(ProjectGroup)
     case project(Project, nested: Bool)
 
     var id: String {
         switch self {
-        case let .group(repo, _, _): return "repo:" + repo
+        case .group(let g): return g.id
         case let .project(p, _): return p.id
         }
     }
     var projectID: String? { if case let .project(p, _) = self { return p.id } else { return nil } }
+    var isTopLevel: Bool { if case let .project(_, nested) = self { return !nested } else { return true } }
 }
 
-/// A git checkout holding several Workers. Click to show or hide them.
+/// A git checkout holding several Workers. Same layout as a project row: folder icon, name,
+/// how many run, and the status dot in the same column. Click to show or hide its Workers.
 struct RepoGroupRow: View {
-    let name: String
-    let count: Int
+    @Environment(AppModel.self) private var model
+    let group: ProjectGroup
     let open: Bool
     @Binding var hoveredID: String?
-    let id: String
     let action: () -> Void
-    private var hover: Bool { hoveredID == id }
+    private var hover: Bool { hoveredID == group.id }
 
     var body: some View {
+        let running = model.runningCount(in: group)
+        let status = model.groupStatus(group)
         HStack(spacing: Space.m) {
-            Icon("chevron-right", size: IconSize.sm)
-                .rotationEffect(.degrees(open ? 90 : 0))
-                .foregroundStyle(Brand.muted)
+            Icon(open ? "folder-open" : "folder", size: IconSize.md)
+                .foregroundStyle(running > 0 ? Brand.text : Brand.muted)
                 .frame(width: IconSize.md)
             VStack(alignment: .leading, spacing: 1) {
-                Text(name).font(.dBodyMedium).lineLimit(1).truncationMode(.middle).foregroundStyle(Brand.text)
-                Text("\(count) Workers").font(.dCaption).foregroundStyle(Brand.muted).lineLimit(1)
+                Text(group.name).font(.dBodyMedium).lineLimit(1).truncationMode(.middle).foregroundStyle(Brand.text)
+                Text(running > 0 ? "\(running) of \(group.projects.count) running" : "\(group.projects.count) Workers")
+                    .font(.dCaption).foregroundStyle(Brand.muted).lineLimit(1)
             }
             Spacer(minLength: Space.xs)
+            Group {
+                if hover {
+                    Icon("chevron-right", size: 12)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .foregroundStyle(Brand.muted)
+                } else {
+                    StatusDot(status: status, size: 7)
+                }
+            }
+            .frame(width: 22, height: 22)
         }
         .padding(.horizontal, Space.m).padding(.vertical, 6)
         .contentShape(Rectangle())
         .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(hover ? Brand.hover : .clear))
         .onTapGesture(perform: action)
         .onHover { inside in
-            if inside { hoveredID = id } else if hoveredID == id { hoveredID = nil }
+            if inside { hoveredID = group.id } else if hoveredID == group.id { hoveredID = nil }
         }
         .animation(.easeOut(duration: 0.12), value: hover)
         .animation(.easeOut(duration: 0.15), value: open)
