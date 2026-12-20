@@ -212,6 +212,56 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertTrue(info.scriptRoot?.hasSuffix("/mono/apps/api") == true)
     }
 
+    func testCfProjectIsFoundAndRunsWithCfDev() throws {
+        let fm = FileManager.default
+        let dir = root.appendingPathComponent("cfapp")
+        try fm.createDirectory(at: dir.appendingPathComponent("node_modules/cf"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: dir.appendingPathComponent(".cloudflare/state"), withIntermediateDirectories: true)
+        try "{\"version\":\"1.1.0\"}".write(to: dir.appendingPathComponent("node_modules/cf/package.json"), atomically: true, encoding: .utf8)
+        try "".write(to: dir.appendingPathComponent("package-lock.json"), atomically: true, encoding: .utf8)
+        try "{\"scripts\":{\"dev\":\"cf dev\"}}".write(to: dir.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+        // A leftover Wrangler file must not win over cloudflare.config.ts.
+        try "name = \"old\"".write(to: dir.appendingPathComponent("wrangler.toml"), atomically: true, encoding: .utf8)
+        try """
+        import { bindings, defineConfig } from "cf/config";
+        import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+        export default defineConfig({
+          worker: {
+            name: "cf-app",
+            compatibilityDate: "2026-12-08",
+            entrypoint,
+            env: {
+              WORLD: bindings.text("World"),
+              FLAGS: bindings.json({ beta: true }),
+              DB: bindings.d1({ name: "app-db" }),
+              CACHE: bindings.kv(),
+              JOBS: bindings.queue<Job>({ name: "jobs" }),
+              API_KEY: bindings.secret(),
+            },
+          },
+        });
+        """.write(to: dir.appendingPathComponent("cloudflare.config.ts"), atomically: true, encoding: .utf8)
+
+        let found = ProjectScanner.scan(root: root.path)
+        XCTAssertEqual(found.first { $0.dir.hasSuffix("/cfapp") }?.file, "cloudflare.config.ts")
+        XCTAssertEqual(ProjectScanner.config(inProjectFolder: dir.path)?.file, "cloudflare.config.ts")
+
+        let info = ProjectInspector.inspect(Project(path: dir.path, configFile: "cloudflare.config.ts", name: "cfapp"))
+        XCTAssertNil(info.parseError)
+        XCTAssertEqual(info.configKind, .ts)
+        XCTAssertEqual(info.detectedMode, .cf)
+        XCTAssertEqual(info.cfVersion, "1.1.0")
+        XCTAssertTrue(info.depsInstalled)
+        XCTAssertEqual(info.workerName, "cf-app")
+        XCTAssertEqual(info.compatibilityDate, "2026-12-08")
+        XCTAssertEqual(info.mainEntry, "./src/index.ts")
+        XCTAssertEqual(info.varNames, ["FLAGS", "WORLD"])
+        XCTAssertEqual(info.bindings.map(\.name), ["DB", "CACHE", "JOBS"])
+        XCTAssertEqual(info.bindings.map(\.kind), [.d1, .kv, .queue])
+        XCTAssertEqual(info.bindings.first?.detail, "app-db")
+        XCTAssertEqual(PackageManager.pnpm.execCf, "pnpm exec cf")
+    }
+
     func testAstroPagesProjectRunsItsOwnDevScript() throws {
         let fm = FileManager.default
         let dir = root.appendingPathComponent("astro-pages")

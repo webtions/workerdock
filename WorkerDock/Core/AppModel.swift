@@ -212,6 +212,7 @@ final class AppModel {
         guard let info = infos[p.id] else { return false }
         switch effectiveMode(p) {
         case .wrangler, .pages: return info.depsInstalled
+        case .cf: return info.cfVersion != nil
         case .vite, .devScript: return info.nodeModulesPresent
         case .custom: return true
         }
@@ -223,6 +224,7 @@ final class AppModel {
         switch effectiveMode(p) {
         case .wrangler: return "\(pm.execWrangler) dev"
         case .pages: return "\(pm.execWrangler) pages dev"
+        case .cf: return "\(pm.execCf) dev"
         case .vite, .devScript: return pm.runDev
         case .custom:
             let c = (p.customCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -292,7 +294,7 @@ final class AppModel {
     func addProjectFolder(_ path: String) -> String? {
         let std = (path as NSString).standardizingPath
         guard let found = ProjectScanner.config(inProjectFolder: std) else {
-            return "No wrangler.toml, wrangler.json or wrangler.jsonc found in that folder."
+            return "No cloudflare.config.ts, wrangler.toml, wrangler.json or wrangler.jsonc found in that folder."
         }
         if project(std) != nil {
             setHidden(std, false)
@@ -483,7 +485,7 @@ final class AppModel {
         let mode = effectiveMode(p)
         let command: String
         switch mode {
-        case .wrangler, .vite, .pages, .devScript:
+        case .wrangler, .vite, .pages, .devScript, .cf:
             guard depsReady(p) else {
                 rt.status = .error("Dependencies not installed")
                 return
@@ -492,7 +494,16 @@ final class AppModel {
                 rt.status = .error("No \"dev\" script in package.json")
                 return
             }
-            if mode == .wrangler || mode == .pages {
+            if mode == .cf {
+                // `cf dev` forwards `--port` to the dev server it picks (Vite or Wrangler). No inspector-port option.
+                let others = Set(projects.filter { $0.id != id }.flatMap { [$0.port, $0.inspectorPort].compactMap { $0 } })
+                var port = forcedPort ?? p.port ?? 0
+                if port == 0 || !PortAllocator.isFree(port) || (forcedPort == nil && others.contains(port)) {
+                    port = PortAllocator.allocate(start: 8787, avoiding: others)
+                }
+                update(id) { $0.port = port; $0.inspectorPort = nil }
+                command = "\(info.packageManager.execCf) dev --port \(port)"
+            } else if mode == .wrangler || mode == .pages {
                 let others = Set(projects.filter { $0.id != id }.flatMap { [$0.port, $0.inspectorPort].compactMap { $0 } })
                 var port = forcedPort ?? p.port ?? 0
                 if port == 0 || !PortAllocator.isFree(port) || (forcedPort == nil && others.contains(port)) {
@@ -606,7 +617,7 @@ final class AppModel {
         if rt.url == nil, rt.status == .starting, let url = OutputParser.detectURL(in: text, mode: mode) {
             rt.url = url
             rt.status = .running
-            if mode == .wrangler || mode == .pages, let port = url.port { update(id) { $0.port = port } }
+            if mode == .wrangler || mode == .pages || mode == .cf, let port = url.port { update(id) { $0.port = port } }
         }
     }
 
@@ -638,7 +649,7 @@ final class AppModel {
             let rt = self.runtime(id)
             guard rt.status == .starting, rt.pid == pid else { return }
             rt.status = .running
-            if mode == .wrangler || mode == .pages, let port = self.project(id)?.port {
+            if mode == .wrangler || mode == .pages || mode == .cf, let port = self.project(id)?.port {
                 rt.url = URL(string: "http://localhost:\(port)")
             }
         }

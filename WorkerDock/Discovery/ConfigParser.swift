@@ -13,6 +13,7 @@ struct ParsedConfig {
 enum ConfigParser {
     static func kind(forFile name: String) -> ConfigKind {
         switch (name as NSString).pathExtension.lowercased() {
+        case "ts": return .ts
         case "toml": return .toml
         case "json": return .json
         default: return .jsonc
@@ -21,6 +22,7 @@ enum ConfigParser {
 
     static func parse(fileURL: URL) throws -> ParsedConfig {
         let text = try String(contentsOf: fileURL, encoding: .utf8)
+        if kind(forFile: fileURL.lastPathComponent) == .ts { return extractCloudflareConfig(text) }
         return extract(try dictionary(from: text, kind: kind(forFile: fileURL.lastPathComponent)))
     }
 
@@ -30,6 +32,8 @@ enum ConfigParser {
             let table = try TOMLTable(string: text)
             let data = Data(table.convert(to: .json).utf8)
             return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        case .ts:
+            return [:]
         case .json, .jsonc:
             let cleaned = stripJSONC(text)
             let data = Data(cleaned.utf8)
@@ -135,5 +139,58 @@ enum ConfigParser {
 
         if let vars = d["vars"] as? [String: Any] { cfg.varNames = vars.keys.sorted() }
         return cfg
+    }
+
+    // MARK: cloudflare.config.ts
+
+    /// Reads names from a `cf` config without running it: worker name, compatibility date, entry and
+    /// `NAME: bindings.kind(...)` lines. Text/JSON bindings count as vars (names only, never values).
+    static func extractCloudflareConfig(_ text: String) -> ParsedConfig {
+        var cfg = ParsedConfig()
+        cfg.workerName = firstCapture(#"\bname\s*:\s*["'`]([^"'`]+)["'`]"#, in: text)
+        cfg.compatibilityDate = firstCapture(#"\bcompatibilityDate\s*:\s*["'`]([^"'`]+)["'`]"#, in: text)
+        cfg.main = firstCapture(#"from\s*["']([^"']+)["']\s*with\s*\{\s*type\s*:\s*["']cf-worker["']"#, in: text)
+
+        let re = try! NSRegularExpression(pattern: #"([A-Za-z_$][\w$]*)\s*:\s*bindings\.(\w+)\s*(?:<[^>]*>)?\s*\(([^)]*)\)"#)
+        var vars: Set<String> = []
+        for m in re.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let n = Range(m.range(at: 1), in: text), let k = Range(m.range(at: 2), in: text),
+                  let a = Range(m.range(at: 3), in: text) else { continue }
+            let name = String(text[n]), builder = String(text[k]), args = String(text[a])
+            let detail = firstCapture(#"\bname\s*:\s*["'`]([^"'`]+)["'`]"#, in: args)
+            switch builder {
+            case "text", "json": vars.insert(name)
+            case "secret", "secretsStoreSecret": continue
+            default: cfg.bindings.append(WorkerBinding(kind: bindingKind(forBuilder: builder), name: name, detail: detail))
+            }
+        }
+        cfg.varNames = vars.sorted()
+        return cfg
+    }
+
+    static func bindingKind(forBuilder builder: String) -> BindingKind {
+        switch builder {
+        case "d1": return .d1
+        case "kv": return .kv
+        case "r2": return .r2
+        case "queue": return .queue
+        case "durableObject": return .durableObject
+        case "workflow": return .workflow
+        case "worker", "service": return .service
+        case "ai": return .ai
+        case "vectorize": return .vectorize
+        case "hyperdrive": return .hyperdrive
+        case "analyticsEngine": return .analytics
+        case "browser": return .browser
+        case "assets": return .assets
+        default: return .other
+        }
+    }
+
+    private static func firstCapture(_ pattern: String, in s: String) -> String? {
+        guard let re = try? NSRegularExpression(pattern: pattern),
+              let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+              let r = Range(m.range(at: 1), in: s) else { return nil }
+        return String(s[r])
     }
 }

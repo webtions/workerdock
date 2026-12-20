@@ -50,12 +50,13 @@ struct SemVer: Comparable, CustomStringConvertible {
 // MARK: - Project model
 
 enum RunModeKind: String, Codable, CaseIterable, Identifiable {
-    case wrangler, vite, custom, pages, devScript
+    case wrangler, vite, custom, pages, devScript, cf
     var id: String { rawValue }
     var title: String {
         switch self {
         case .wrangler: return "Plain Wrangler"
         case .pages: return "Wrangler Pages"
+        case .cf: return "cf CLI"
         case .devScript: return "Project dev script"
         case .vite: return "Vite plugin"
         case .custom: return "Custom command"
@@ -64,9 +65,10 @@ enum RunModeKind: String, Codable, CaseIterable, Identifiable {
 }
 
 enum ConfigKind: String, Codable {
-    case toml, json, jsonc
+    case toml, json, jsonc, ts
     var title: String {
         switch self {
+        case .ts: return "TypeScript"
         case .toml: return "TOML"
         case .json: return "JSON"
         case .jsonc: return "JSONC"
@@ -83,6 +85,15 @@ enum PackageManager: String, Codable, CaseIterable {
         case .pnpm: return "pnpm exec wrangler"
         case .yarn: return "yarn wrangler"
         case .bun: return "bunx wrangler"
+        }
+    }
+    /// Cloudflare's newer `cf` CLI, used by projects with a `cloudflare.config.ts`.
+    var execCf: String {
+        switch self {
+        case .npm: return "npx cf"
+        case .pnpm: return "pnpm exec cf"
+        case .yarn: return "yarn cf"
+        case .bun: return "bunx cf"
         }
     }
     var runDev: String { runDev(port: nil) }
@@ -191,6 +202,8 @@ struct ProjectInfo {
     var parseError: String?
     var wranglerVersion: String?
     var vitePluginVersion: String?
+    /// Version of the `cf` package, for projects with a `cloudflare.config.ts`.
+    var cfVersion: String?
     var packageManager: PackageManager = .npm
     var detectedMode: RunModeKind = .wrangler
     var hasDevScript = false
