@@ -4,7 +4,8 @@ import Foundation
 enum ProjectInspector {
     static let viteConfigNames = ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts", "vite.config.cjs"]
 
-    static func inspect(_ project: Project) -> ProjectInfo {
+    /// `env` lets cf configs with several Workers be loaded with node (see `CfModes`); without it they're read as text only.
+    static func inspect(_ project: Project, env: [String: String]? = nil) -> ProjectInfo {
         var info = ProjectInfo()
         let dir = project.path
         let configURL = URL(fileURLWithPath: dir).appendingPathComponent(project.configFile)
@@ -43,6 +44,17 @@ enum ProjectInspector {
         }
         info.detectedMode = detectMode(info: info, dirs: [dir, scriptDir])
         info.repoRoot = ProjectScanner.repoRoot(of: dir)
+        if info.configKind == .ts, let env, let text = try? String(contentsOf: configURL, encoding: .utf8) {
+            let modes = CfModes.candidates(in: text)
+            if !modes.isEmpty {
+                let workers = CfModes.load(dir: dir, configFile: project.configFile, modes: modes, env: env)
+                // Modes that only change settings of one Worker (staging, production) stay one project.
+                if Set(workers.map(\.name)).count > 1 {
+                    info.modeWorkers = workers
+                    if let w = workers.first(where: { $0.mode == project.mode }) { info = info.applying(w) }
+                }
+            }
+        }
         return info
     }
 

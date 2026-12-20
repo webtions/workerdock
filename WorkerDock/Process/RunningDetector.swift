@@ -15,7 +15,8 @@ enum RunningDetector {
                      excludingPGIDs: Set<pid_t>) -> [String: ExternalProcess] {
         let pids = ProcessInspector.allPIDs()
         var result: [String: ExternalProcess] = [:]
-        let sorted = projects.sorted { $0.path.count > $1.path.count }   // longest path wins
+        // Longest path wins; for Workers sharing a folder (cf modes) the default one wins.
+        let sorted = projects.sorted { $0.path.count != $1.path.count ? $0.path.count > $1.path.count : (!$0.id.contains("#") && $1.id.contains("#")) }
 
         for pid in pids {
             guard ProcessInspector.name(pid) == "workerd",

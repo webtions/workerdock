@@ -226,7 +226,7 @@ final class AppModel {
         switch effectiveMode(p) {
         case .wrangler: return "\(pm.execWrangler) dev"
         case .pages: return "\(pm.execWrangler) pages dev"
-        case .cf: return "\(pm.execCf) dev"
+        case .cf: return "\(pm.execCf) dev" + (p.mode.map { " --mode \($0)" } ?? "")
         case .vite, .devScript: return pm.runDev
         case .custom:
             let c = (p.customCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -318,6 +318,7 @@ final class AppModel {
         guard !isScanning else { return }
         isScanning = true
         let roots = self.roots
+        let env: [String: String]? = environment
         Task {
             // Scan and inspect off the main thread, so projects appear already named and sorted.
             let results = await Task.detached(priority: .utility) { () -> [(String, [(DiscoveredConfig, ProjectInfo)])] in
@@ -325,7 +326,7 @@ final class AppModel {
                     (root, ProjectScanner.scan(root: root).map { c in
                         let id = (c.dir as NSString).standardizingPath
                         let stub = Project(path: id, configFile: c.file, name: (id as NSString).lastPathComponent, rootPath: root)
-                        return (c, ProjectInspector.inspect(stub))
+                        return (c, ProjectInspector.inspect(stub, env: env))
                     })
                 }
             }.value
@@ -340,16 +341,23 @@ final class AppModel {
         var newProjects = projects
         var newInfos = infos
         for (root, configs) in results {
-            for (c, info) in configs {
-                let id = (c.dir as NSString).standardizingPath
-                seen.insert(id)
-                newInfos[id] = info
-                let name = info.workerName ?? (id as NSString).lastPathComponent
-                if let i = newProjects.firstIndex(where: { $0.id == id }) {
-                    newProjects[i].configFile = c.file
-                    newProjects[i].name = name
-                } else {
-                    newProjects.append(Project(path: id, configFile: c.file, name: name, rootPath: root))
+            for (c, baseInfo) in configs {
+                let path = (c.dir as NSString).standardizingPath
+                // A cf config with several Workers becomes one project per mode, grouped with its repo.
+                let variants: [(String?, ProjectInfo)] = baseInfo.modeWorkers.isEmpty
+                    ? [(nil, baseInfo)]
+                    : baseInfo.modeWorkers.map { ($0.mode, baseInfo.applying($0)) }
+                for (mode, info) in variants {
+                    var p = Project(path: path, configFile: c.file, name: info.workerName ?? (path as NSString).lastPathComponent, rootPath: root)
+                    p.mode = mode
+                    seen.insert(p.id)
+                    newInfos[p.id] = info
+                    if let i = newProjects.firstIndex(where: { $0.id == p.id }) {
+                        newProjects[i].configFile = c.file
+                        newProjects[i].name = p.name
+                    } else {
+                        newProjects.append(p)
+                    }
                 }
             }
         }
@@ -380,15 +388,17 @@ final class AppModel {
 
     func refreshInfo(_ id: String) async {
         guard !isDemo, let p = project(id) else { return }
-        let info = await Task.detached(priority: .utility) { ProjectInspector.inspect(p) }.value
+        let env: [String: String]? = environment
+        let info = await Task.detached(priority: .utility) { ProjectInspector.inspect(p, env: env) }.value
         applyInfos([(id, info)])
     }
 
     func refreshAllInfo() async {
         guard !isDemo else { return }
         let snapshot = projects
+        let env: [String: String]? = environment
         let results = await Task.detached(priority: .utility) {
-            snapshot.map { ($0.id, ProjectInspector.inspect($0)) }
+            snapshot.map { ($0.id, ProjectInspector.inspect($0, env: env)) }
         }.value
         applyInfos(results)
     }
@@ -548,14 +558,14 @@ final class AppModel {
                 if forcedPort == nil, let own = info.devPort {
                     // The project sets its own port (often for a local domain proxy). Keep it, don't override.
                     update(id) { $0.port = own; $0.inspectorPort = nil }
-                    command = "\(info.packageManager.execCf) dev"
+                    command = "\(info.packageManager.execCf) dev" + (p.mode.map { " --mode \($0)" } ?? "")
                 } else {
                     var port = forcedPort ?? p.port ?? 0
                     if port == 0 || !PortAllocator.isFree(port) || (forcedPort == nil && others.contains(port)) {
                         port = PortAllocator.allocate(start: 8787, avoiding: others)
                     }
                     update(id) { $0.port = port; $0.inspectorPort = nil }
-                    command = "\(info.packageManager.execCf) dev --port \(port)"
+                    command = "\(info.packageManager.execCf) dev" + (p.mode.map { " --mode \($0)" } ?? "") + " --port \(port)"
                 }
             } else if mode == .wrangler || mode == .pages {
                 let others = Set(projects.filter { $0.id != id }.flatMap { [$0.port, $0.inspectorPort].compactMap { $0 } })

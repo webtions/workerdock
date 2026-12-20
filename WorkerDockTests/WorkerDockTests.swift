@@ -81,6 +81,12 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(OutputParser.detectURL(in: "  ➜  Local:   http://localhost:5173/", mode: .vite)?.port, 5173)
     }
 
+    func testCloudflareInternalURLsAreNotTheSite() {
+        XCTAssertNil(OutputParser.detectURL(in: #"    curl "http://localhost:8899/cdn-cgi/local/scheduled""#, mode: .cf))
+        XCTAssertEqual(OutputParser.detectURL(in: "[wrangler:info] Ready on http://localhost:8899", mode: .cf)?.absoluteString, "http://localhost:8899")
+        XCTAssertEqual(OutputParser.detectURL(in: "  ➜  Local:   http://localhost:5173/", mode: .cf)?.absoluteString, "http://localhost:5173/")
+    }
+
     func testPortInUseIsDetected() {
         XCTAssertEqual(OutputParser.detectPortInUse(in: "✘ [ERROR] Address already in use (127.0.0.1:8788). Please check"), 8788)
         XCTAssertEqual(OutputParser.detectPortInUse(in: "Error: listen EADDRINUSE: address already in use :::4321"), 4321)
@@ -302,6 +308,34 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertFalse(dirs.contains { $0.contains("/old/copy") })
         XCTAssertFalse(dirs.contains { $0.contains("/.claude/") })
         XCTAssertEqual(ProjectScanner.repoRoot(of: repo.appendingPathComponent("apps/web").path), (repo.path as NSString).standardizingPath)
+    }
+
+    func testCfModeNamesAreFoundAndHelperOutputIsRead() {
+        let text = """
+        export default defineConfig(({ mode }) => {
+          if (mode === undefined) return dash;
+          if (mode === "cron") return cron;
+          if ("tracker" === mode) return tracker;
+          switch (ctx.mode) { case "staging": return s; }
+        });
+        """
+        XCTAssertEqual(CfModes.candidates(in: text), ["cron", "tracker", "staging"])
+        XCTAssertEqual(CfModes.candidates(in: "export default defineConfig({ worker: { name: \"x\" } })"), [])
+
+        let json = #"[{"mode":"-","name":"dash","main":"src/worker.js","bindings":[{"name":"DB","type":"d1","detail":"analytics"},{"name":"SALTS","type":"kv"}],"vars":["DEBUG"]},{"mode":"cron","name":"dash-cron","bindings":[],"vars":[]}]"#
+        let workers = CfModes.parse(Data(json.utf8))
+        XCTAssertEqual(workers.map(\.name), ["dash", "dash-cron"])
+        XCTAssertEqual(workers.map(\.mode), [nil, "cron"])
+        XCTAssertEqual(workers[0].bindings.map(\.kind), [.d1, .kv])
+        XCTAssertEqual(workers[0].bindings.first?.detail, "analytics")
+
+        var info = ProjectInfo()
+        info.devPort = 8787
+        XCTAssertEqual(info.applying(workers[0]).devPort, 8787)
+        XCTAssertNil(info.applying(workers[1]).devPort, "only the default Worker keeps the config's port")
+        var p = Project(path: "/x/app", configFile: "cloudflare.config.ts", name: "dash-cron")
+        p.mode = "cron"
+        XCTAssertEqual(p.id, "/x/app#cron")
     }
 
     func testAstroPagesProjectRunsItsOwnDevScript() throws {
