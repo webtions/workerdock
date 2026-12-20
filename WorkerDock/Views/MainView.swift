@@ -192,16 +192,15 @@ struct SidebarView: View {
         toggle(repo)
     }
 
-    /// Add and Settings live together at the bottom of the sidebar, like Xcode and Finder.
+    /// Add, Rescan and Settings live together at the bottom of the sidebar, like Xcode and Finder.
     private var footer: some View {
         @Bindable var model = model
         return HStack(spacing: Space.xs) {
             Menu {
                 Button { addRoot(model) } label: { Label("Add Root Folder…", systemImage: "folder.badge.plus") }
                 Button { addProject(model) } label: { Label("Add Single Project…", systemImage: "plus") }
-                Divider()
-                Button { model.rescan() } label: { Label("Rescan Folders", systemImage: "arrow.clockwise") }
                 if model.hasHiddenProjects {
+                    Divider()
                     Toggle("Show Hidden Projects", isOn: $model.showHidden)
                 }
             } label: {
@@ -213,8 +212,18 @@ struct SidebarView: View {
             .fixedSize()
             .help("Add project or folder")
 
+            // Rescan sits next to Add; while a scan runs the same spot shows its progress.
+            Group {
+                if model.isScanning {
+                    ProgressView().controlSize(.small).frame(width: 28, height: 28)
+                } else {
+                    Button { model.rescan() } label: { Icon("refresh-cw", size: IconSize.md) }
+                        .buttonStyle(DockIconButtonStyle(size: 28))
+                        .disabled(model.roots.isEmpty)
+                        .help(model.roots.isEmpty ? "Add a root folder to rescan" : "Rescan folders (⇧⌘R)")
+                }
+            }
             if model.isScanning {
-                ProgressView().controlSize(.small).padding(.leading, Space.xs)
                 Text("Scanning…").font(.dCaption).foregroundStyle(Brand.muted)
             }
             Spacer()
