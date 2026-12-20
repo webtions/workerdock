@@ -329,6 +329,15 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertEqual(workers[0].bindings.map(\.kind), [.d1, .kv])
         XCTAssertEqual(workers[0].bindings.first?.detail, "analytics")
 
+        XCTAssertTrue(CfModes.areSeparateWorkers([
+            ModeWorker(mode: nil, name: "dash", mainEntry: "src/worker.js", bindings: [], varNames: []),
+            ModeWorker(mode: "cron", name: "dash-cron", mainEntry: "src/cron-worker.js", bindings: [], varNames: []),
+        ]))
+        XCTAssertFalse(CfModes.areSeparateWorkers([
+            ModeWorker(mode: nil, name: "site", mainEntry: nil, bindings: [], varNames: []),
+            ModeWorker(mode: "preview", name: "site-preview", mainEntry: nil, bindings: [], varNames: []),
+        ]), "a renamed preview of the same code is an environment, not a second Worker")
+
         var info = ProjectInfo()
         info.devPort = 8787
         XCTAssertEqual(info.applying(workers[0]).devPort, 8787)

@@ -53,6 +53,13 @@ enum CfModes {
         return parse(data)
     }
 
+    /// Modes are separate Workers only when they run different code (different entry files), like a site,
+    /// a cron runner and a tracker. Modes that rename or reconfigure the same code (preview, staging,
+    /// production) are environments of one project, even when the deployed name differs.
+    static func areSeparateWorkers(_ workers: [ModeWorker]) -> Bool {
+        Set(workers.map(\.name)).count > 1 && Set(workers.map { $0.mainEntry ?? "" }).count > 1
+    }
+
     static func parse(_ data: Data) -> [ModeWorker] {
         guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
         return list.compactMap { o in

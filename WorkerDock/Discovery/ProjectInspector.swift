@@ -48,8 +48,7 @@ enum ProjectInspector {
             let modes = CfModes.candidates(in: text)
             if !modes.isEmpty {
                 let workers = CfModes.load(dir: dir, configFile: project.configFile, modes: modes, env: env)
-                // Modes that only change settings of one Worker (staging, production) stay one project.
-                if Set(workers.map(\.name)).count > 1 {
+                if CfModes.areSeparateWorkers(workers) {
                     info.modeWorkers = workers
                     if let w = workers.first(where: { $0.mode == project.mode }) { info = info.applying(w) }
                 }
