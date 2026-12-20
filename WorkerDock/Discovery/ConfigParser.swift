@@ -8,6 +8,8 @@ struct ParsedConfig {
     var pagesOutputDir: String?
     var bindings: [WorkerBinding] = []
     var varNames: [String] = []
+    /// Port the project asks for in its own config (`dev.port`). WorkerDock keeps it instead of picking one.
+    var devPort: Int?
 }
 
 enum ConfigParser {
@@ -110,6 +112,7 @@ enum ConfigParser {
         cfg.main = d["main"] as? String
         cfg.compatibilityDate = d["compatibility_date"] as? String
         cfg.pagesOutputDir = d["pages_build_output_dir"] as? String
+        cfg.devPort = ((d["dev"] as? [String: Any])?["port"] as? NSNumber)?.intValue
 
         func list(_ key: String) -> [[String: Any]] { (d[key] as? [[String: Any]]) ?? [] }
         func add(_ kind: BindingKind, _ name: String?, _ detail: String? = nil) {
@@ -147,11 +150,12 @@ enum ConfigParser {
     /// `NAME: bindings.kind(...)` lines. Text/JSON bindings count as vars (names only, never values).
     static func extractCloudflareConfig(_ text: String) -> ParsedConfig {
         var cfg = ParsedConfig()
-        cfg.workerName = firstCapture(#"\bname\s*:\s*["'`]([^"'`]+)["'`]"#, in: text)
+        // The Worker's own name sits inside `worker: { … }`. A bare first `name:` can be a D1 or queue name.
+        cfg.workerName = firstCapture(#"\bworker\s*:\s*\{[^{}]*?\bname\s*:\s*["'`]([^"'`]+)["'`]"#, in: text)
         cfg.compatibilityDate = firstCapture(#"\bcompatibilityDate\s*:\s*["'`]([^"'`]+)["'`]"#, in: text)
         cfg.main = firstCapture(#"from\s*["']([^"']+)["']\s*with\s*\{\s*type\s*:\s*["']cf-worker["']"#, in: text)
 
-        let re = try! NSRegularExpression(pattern: #"([A-Za-z_$][\w$]*)\s*:\s*bindings\.(\w+)\s*(?:<[^>]*>)?\s*\(([^)]*)\)"#)
+        let re = try! NSRegularExpression(pattern: #"([A-Za-z_$][\w$]*)\s*[:=]\s*bindings\.(\w+)\s*(?:<[^>]*>)?\s*\(([^)]*)\)"#)
         var vars: Set<String> = []
         for m in re.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let n = Range(m.range(at: 1), in: text), let k = Range(m.range(at: 2), in: text),
@@ -161,11 +165,22 @@ enum ConfigParser {
             switch builder {
             case "text", "json": vars.insert(name)
             case "secret", "secretsStoreSecret": continue
-            default: cfg.bindings.append(WorkerBinding(kind: bindingKind(forBuilder: builder), name: name, detail: detail))
+            default:
+                // A config with several Workers (modes) repeats shared bindings; list each once.
+                let kind = bindingKind(forBuilder: builder)
+                if !cfg.bindings.contains(where: { $0.kind == kind && $0.name == name }) {
+                    cfg.bindings.append(WorkerBinding(kind: kind, name: name, detail: detail))
+                }
             }
         }
         cfg.varNames = vars.sorted()
+        cfg.devPort = devPort(inTS: text)
         return cfg
+    }
+
+    /// `dev: { port: 8787 }` in a cloudflare.config.ts or wrangler.config.ts.
+    static func devPort(inTS text: String) -> Int? {
+        firstCapture(#"\bdev\s*:\s*\{[^{}]*?\bport\s*:\s*(\d{2,5})"#, in: text).flatMap(Int.init)
     }
 
     static func bindingKind(forBuilder builder: String) -> BindingKind {

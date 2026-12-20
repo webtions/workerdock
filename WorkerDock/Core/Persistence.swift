@@ -6,6 +6,11 @@ enum Persistence {
         if let override = ProcessInfo.processInfo.environment["WORKERDOCK_SUPPORT_DIR"] {   // used by tests
             return URL(fileURLWithPath: override, isDirectory: true)
         }
+        // Under XCTest (the test runner and the app it hosts), never touch the user's real files. A save that
+        // lands after a test has cleared WORKERDOCK_SUPPORT_DIR once overwrote a real registry.json.
+        if NSClassFromString("XCTestCase") != nil {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("WorkerDock-tests", isDirectory: true)
+        }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent(AppInfo.supportDirName, isDirectory: true)
     }

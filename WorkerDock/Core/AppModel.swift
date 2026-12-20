@@ -87,6 +87,7 @@ final class AppModel {
         if let r = Persistence.load(Registry.self, file: "registry.json") {
             roots = r.roots
             projects = r.projects
+            favoriteRepos = Set(r.favoriteRepos ?? [])
         }
         for p in projects { _ = runtime(p.id) }
         selection = visibleProjects.first?.id
@@ -106,6 +107,8 @@ final class AppModel {
                 await refreshExternal()
                 offerToStopOrphans()
                 updateWatcher()
+                // Folders change while the app is closed; scan once so the list is current without a manual rescan.
+                if !roots.isEmpty { rescan() }
             }
             // Debug hook: lets scripts exercise "Add Root Folder" without the file picker.
             let env = ProcessInfo.processInfo.environment
@@ -190,6 +193,9 @@ final class AppModel {
 
     func info(_ id: String) -> ProjectInfo? { infos[id] }
 
+    /// Repos starred as a whole (see `isFavorite(_:)`).
+    private(set) var favoriteRepos: Set<String> = []
+
     var visibleProjects: [Project] {
         projects
             .filter { showHidden || !$0.hidden }
@@ -224,7 +230,7 @@ final class AppModel {
         switch effectiveMode(p) {
         case .wrangler: return "\(pm.execWrangler) dev"
         case .pages: return "\(pm.execWrangler) pages dev"
-        case .cf: return "\(pm.execCf) dev"
+        case .cf: return "\(pm.execCf) dev" + (p.mode.map { " --mode \($0)" } ?? "")
         case .vite, .devScript: return pm.runDev
         case .custom:
             let c = (p.customCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -240,7 +246,7 @@ final class AppModel {
 
     private func saveRegistry() {
         guard !isDemo else { return }
-        Persistence.save(Registry(roots: roots, projects: projects), file: "registry.json")
+        Persistence.save(Registry(roots: roots, projects: projects, favoriteRepos: favoriteRepos.sorted()), file: "registry.json")
     }
 
     private func update(_ id: String, _ change: (inout Project) -> Void) {
@@ -252,6 +258,27 @@ final class AppModel {
     func setRunMode(_ id: String, _ mode: RunModeKind?) { update(id) { $0.runModeOverride = mode } }
     func setCustomCommand(_ id: String, _ cmd: String) { update(id) { $0.customCommand = cmd } }
     func setPort(_ id: String, _ port: Int?) { update(id) { $0.port = port } }
+    /// A repo with several Workers is starred as a whole, so its Workers never split between sections.
+    /// A Worker starred before repos could be starred counts as starring its repo.
+    func isFavorite(_ e: ProjectEntry) -> Bool {
+        switch e {
+        case .single(let p): return p.isFavorite
+        case .group(let g): return favoriteRepos.contains(g.repo) || g.projects.contains(where: \.isFavorite)
+        }
+    }
+
+    func setFavorite(_ g: ProjectGroup, _ favorite: Bool) {
+        if favorite {
+            favoriteRepos.insert(g.repo)
+        } else {
+            favoriteRepos.remove(g.repo)
+            for p in g.projects where p.isFavorite {
+                if let i = projects.firstIndex(where: { $0.id == p.id }) { projects[i].favorite = nil }
+            }
+        }
+        saveRegistry()
+    }
+
     func setFavorite(_ id: String, _ favorite: Bool) {
         update(id) { $0.favorite = favorite ? true : nil }
     }
@@ -316,6 +343,7 @@ final class AppModel {
         guard !isScanning else { return }
         isScanning = true
         let roots = self.roots
+        let env: [String: String]? = environment
         Task {
             // Scan and inspect off the main thread, so projects appear already named and sorted.
             let results = await Task.detached(priority: .utility) { () -> [(String, [(DiscoveredConfig, ProjectInfo)])] in
@@ -323,7 +351,7 @@ final class AppModel {
                     (root, ProjectScanner.scan(root: root).map { c in
                         let id = (c.dir as NSString).standardizingPath
                         let stub = Project(path: id, configFile: c.file, name: (id as NSString).lastPathComponent, rootPath: root)
-                        return (c, ProjectInspector.inspect(stub))
+                        return (c, ProjectInspector.inspect(stub, env: env))
                     })
                 }
             }.value
@@ -338,16 +366,23 @@ final class AppModel {
         var newProjects = projects
         var newInfos = infos
         for (root, configs) in results {
-            for (c, info) in configs {
-                let id = (c.dir as NSString).standardizingPath
-                seen.insert(id)
-                newInfos[id] = info
-                let name = info.workerName ?? (id as NSString).lastPathComponent
-                if let i = newProjects.firstIndex(where: { $0.id == id }) {
-                    newProjects[i].configFile = c.file
-                    newProjects[i].name = name
-                } else {
-                    newProjects.append(Project(path: id, configFile: c.file, name: name, rootPath: root))
+            for (c, baseInfo) in configs {
+                let path = (c.dir as NSString).standardizingPath
+                // A cf config with several Workers becomes one project per mode, grouped with its repo.
+                let variants: [(String?, ProjectInfo)] = baseInfo.modeWorkers.isEmpty
+                    ? [(nil, baseInfo)]
+                    : baseInfo.modeWorkers.map { ($0.mode, baseInfo.applying($0)) }
+                for (mode, info) in variants {
+                    var p = Project(path: path, configFile: c.file, name: info.workerName ?? (path as NSString).lastPathComponent, rootPath: root)
+                    p.mode = mode
+                    seen.insert(p.id)
+                    newInfos[p.id] = info
+                    if let i = newProjects.firstIndex(where: { $0.id == p.id }) {
+                        newProjects[i].configFile = c.file
+                        newProjects[i].name = p.name
+                    } else {
+                        newProjects.append(p)
+                    }
                 }
             }
         }
@@ -378,15 +413,17 @@ final class AppModel {
 
     func refreshInfo(_ id: String) async {
         guard !isDemo, let p = project(id) else { return }
-        let info = await Task.detached(priority: .utility) { ProjectInspector.inspect(p) }.value
+        let env: [String: String]? = environment
+        let info = await Task.detached(priority: .utility) { ProjectInspector.inspect(p, env: env) }.value
         applyInfos([(id, info)])
     }
 
     func refreshAllInfo() async {
         guard !isDemo else { return }
         let snapshot = projects
+        let env: [String: String]? = environment
         let results = await Task.detached(priority: .utility) {
-            snapshot.map { ($0.id, ProjectInspector.inspect($0)) }
+            snapshot.map { ($0.id, ProjectInspector.inspect($0, env: env)) }
         }.value
         applyInfos(results)
     }
@@ -413,11 +450,57 @@ final class AppModel {
     }
 
     /// Worker names aren't unique across folders; add the folder when two projects share one.
+    /// A repo with one Worker in a subfolder (analytics/cloudflare → "dash") is shown by the repo's name.
     func displayName(_ p: Project) -> String {
+        if let repo = soleWorkerRepo(p) { return (repo as NSString).lastPathComponent }
         guard projects.contains(where: { $0.id != p.id && $0.name == p.name }) else { return p.name }
         let parts = p.path.split(separator: "/").suffix(2).joined(separator: "/")
         return "\(p.name)  (\(parts))"
     }
+
+    /// The repo folder when `p` is the only visible Worker in it and lives in a subfolder of it.
+    func soleWorkerRepo(_ p: Project) -> String? {
+        guard let repo = infos[p.id]?.repoRoot, repo != p.path,
+              !visibleProjects.contains(where: { $0.id != p.id && infos[$0.id]?.repoRoot == repo }) else { return nil }
+        return repo
+    }
+
+    /// Projects in display order, with Workers of one git checkout gathered into a group.
+    /// A checkout with one Worker stays a single entry. Used by the sidebar and the menu bar.
+    func groupedEntries(_ list: [Project]) -> [ProjectEntry] {
+        var byRepo: [String: [Project]] = [:]
+        for p in list { if let r = infos[p.id]?.repoRoot { byRepo[r, default: []].append(p) } }
+        var entries: [ProjectEntry] = []
+        var placed = Set<String>()
+        for p in list {
+            if let r = infos[p.id]?.repoRoot, let members = byRepo[r], members.count > 1 {
+                if placed.insert(r).inserted { entries.append(.group(ProjectGroup(repo: r, projects: members))) }
+            } else {
+                entries.append(.single(p))
+            }
+        }
+        return entries.sorted {
+            sortName($0).localizedCaseInsensitiveCompare(sortName($1)) == .orderedAscending
+        }
+    }
+
+    private func sortName(_ e: ProjectEntry) -> String {
+        switch e {
+        case .group(let g): return g.name
+        case .single(let p): return displayName(p)
+        }
+    }
+
+    /// One status for a group: error beats starting beats running beats stopped.
+    func groupStatus(_ g: ProjectGroup) -> ProjectStatus {
+        let all = g.projects.map { runtime($0.id).status }
+        if let e = all.first(where: { if case .error = $0 { return true }; return false }) { return e }
+        if all.contains(.starting) { return .starting }
+        if all.contains(.running) { return .running }
+        return .stopped
+    }
+
+    func runningCount(in g: ProjectGroup) -> Int { g.projects.filter { runtime($0.id).status.isActive }.count }
 
     private func updateWatcher() {
         watcher?.stop()
@@ -497,16 +580,22 @@ final class AppModel {
             if mode == .cf {
                 // `cf dev` forwards `--port` to the dev server it picks (Vite or Wrangler). No inspector-port option.
                 let others = Set(projects.filter { $0.id != id }.flatMap { [$0.port, $0.inspectorPort].compactMap { $0 } })
-                var port = forcedPort ?? p.port ?? 0
-                if port == 0 || !PortAllocator.isFree(port) || (forcedPort == nil && others.contains(port)) {
-                    port = PortAllocator.allocate(start: 8787, avoiding: others)
+                if forcedPort == nil, let own = info.devPort {
+                    // The project sets its own port (often for a local domain proxy). Keep it, don't override.
+                    update(id) { $0.port = own; $0.inspectorPort = nil }
+                    command = "\(info.packageManager.execCf) dev" + (p.mode.map { " --mode \($0)" } ?? "")
+                } else {
+                    var port = forcedPort ?? p.port ?? 0
+                    if port == 0 || !PortAllocator.isFree(port) || (forcedPort == nil && others.contains(port)) {
+                        port = PortAllocator.allocate(start: 8787, avoiding: others)
+                    }
+                    update(id) { $0.port = port; $0.inspectorPort = nil }
+                    command = "\(info.packageManager.execCf) dev" + (p.mode.map { " --mode \($0)" } ?? "") + " --port \(port)"
                 }
-                update(id) { $0.port = port; $0.inspectorPort = nil }
-                command = "\(info.packageManager.execCf) dev --port \(port)"
             } else if mode == .wrangler || mode == .pages {
                 let others = Set(projects.filter { $0.id != id }.flatMap { [$0.port, $0.inspectorPort].compactMap { $0 } })
-                var port = forcedPort ?? p.port ?? 0
-                if port == 0 || !PortAllocator.isFree(port) || (forcedPort == nil && others.contains(port)) {
+                var port = forcedPort ?? info.devPort ?? p.port ?? 0
+                if port == 0 || (forcedPort == nil && info.devPort == nil && (!PortAllocator.isFree(port) || others.contains(port))) {
                     port = PortAllocator.allocate(start: 8787, avoiding: others)
                 }
                 var ip = p.inspectorPort ?? 0

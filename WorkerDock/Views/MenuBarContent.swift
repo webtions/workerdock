@@ -10,15 +10,17 @@ struct MenuBarContent: View {
         if projects.isEmpty {
             Text("No projects yet")
         } else {
-            // Running projects first, then the rest, each group alphabetical.
-            let favorites = projects.filter { $0.isFavorite }
-            let running = projects.filter { !$0.isFavorite && model.runtime($0.id).status.isActive }
-            let others = projects.filter { !$0.isFavorite && !model.runtime($0.id).status.isActive }
-            ForEach(favorites) { ProjectMenu(project: $0) }
-            if !favorites.isEmpty && !(running.isEmpty && others.isEmpty) { Divider() }
-            ForEach(running) { ProjectMenu(project: $0) }
-            if !running.isEmpty && !others.isEmpty { Divider() }
-            ForEach(others) { ProjectMenu(project: $0) }
+            // Favorites, then projects with something running, then the rest. Workers of one repo share a submenu.
+            let all = model.groupedEntries(projects)
+            let favorites = all.filter(model.isFavorite)
+            let entries = all.filter { !model.isFavorite($0) }
+            let active = entries.filter(isActive)
+            let idle = entries.filter { !isActive($0) }
+            ForEach(favorites) { EntryMenu(entry: $0) }
+            if !favorites.isEmpty && !entries.isEmpty { Divider() }
+            ForEach(active) { EntryMenu(entry: $0) }
+            if !active.isEmpty && !idle.isEmpty { Divider() }
+            ForEach(idle) { EntryMenu(entry: $0) }
         }
 
         Divider()
@@ -39,6 +41,34 @@ struct MenuBarContent: View {
     }
 }
 
+extension MenuBarContent {
+    private func isActive(_ e: ProjectEntry) -> Bool {
+        switch e {
+        case .single(let p): return model.runtime(p.id).status.isActive
+        case .group(let g): return model.runningCount(in: g) > 0
+        }
+    }
+}
+
+/// A single project, or a repo submenu listing its Workers.
+struct EntryMenu: View {
+    @Environment(AppModel.self) private var model
+    let entry: ProjectEntry
+
+    var body: some View {
+        switch entry {
+        case .single(let p):
+            ProjectMenu(project: p)
+        case .group(let g):
+            let running = model.runningCount(in: g)
+            let dot = running > 0 ? "●" : "○"
+            Menu("\(dot)  \(g.name)  (\(running > 0 ? "\(running) of \(g.projects.count) running" : "\(g.projects.count) Workers"))") {
+                ForEach(g.projects) { ProjectMenu(project: $0) }
+            }
+        }
+    }
+}
+
 struct ProjectMenu: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
@@ -47,7 +77,7 @@ struct ProjectMenu: View {
     var body: some View {
         let rt = model.runtime(project.id)
         let port = rt.port ?? (rt.status.isActive ? project.port : nil)
-        let title = "\(rt.status == .running ? "●" : rt.status == .starting ? "◐" : "○")  \(project.name)" + (port.map { "  :\($0)" } ?? "")
+        let title = "\(rt.status == .running ? "●" : rt.status == .starting ? "◐" : "○")  \(model.displayName(project))" + (port.map { "  :\($0)" } ?? "")
 
         Menu(title) {
             if rt.status.isActive {

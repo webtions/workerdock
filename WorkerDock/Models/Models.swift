@@ -136,8 +136,11 @@ struct Project: Codable, Identifiable, Hashable {
     var inspectorPort: Int?
     var runModeOverride: RunModeKind?
     var customCommand: String?
+    /// For a cf config holding several Workers: the `--mode` that picks this one (nil is the default).
+    var mode: String?
 
-    var id: String { path }
+    /// The folder path; Workers picked by a mode add `#mode` so each one keeps its own settings.
+    var id: String { mode.map { "\(path)#\($0)" } ?? path }
     var isFavorite: Bool { favorite == true }
     var url: URL { URL(fileURLWithPath: path) }
 }
@@ -204,6 +207,12 @@ struct ProjectInfo {
     var vitePluginVersion: String?
     /// Version of the `cf` package, for projects with a `cloudflare.config.ts`.
     var cfVersion: String?
+    /// Every Worker a cf config returns, one per mode. Filled only when the modes give two or more Workers.
+    var modeWorkers: [ModeWorker] = []
+    /// The git checkout this project lives in. Projects of one checkout are grouped in the sidebar.
+    var repoRoot: String?
+    /// Port set in the project's own config. When set, WorkerDock starts the project on it.
+    var devPort: Int?
     var packageManager: PackageManager = .npm
     var detectedMode: RunModeKind = .wrangler
     var hasDevScript = false
@@ -355,10 +364,52 @@ struct AppSettings: Codable, Equatable {
 struct Registry: Codable {
     var roots: [String] = []
     var projects: [Project] = []
+    /// Repos (git checkouts with several Workers) starred as a whole. Optional so older registries load.
+    var favoriteRepos: [String]?
 }
 
 struct RunningRecord: Codable {
     var projectID: String
     var pid: Int32
     var startSec: UInt64
+}
+
+/// Workers that live in one git checkout (a monorepo), shown together.
+struct ProjectGroup: Identifiable, Hashable {
+    var repo: String
+    var projects: [Project]
+    var id: String { "repo:" + repo }
+    var name: String { (repo as NSString).lastPathComponent }
+}
+
+enum ProjectEntry: Identifiable {
+    case single(Project)
+    case group(ProjectGroup)
+    var id: String {
+        switch self {
+        case .single(let p): return p.id
+        case .group(let g): return g.id
+        }
+    }
+    var projectIDs: [String] {
+        switch self {
+        case .single(let p): return [p.id]
+        case .group(let g): return g.projects.map(\.id)
+        }
+    }
+}
+
+extension ProjectInfo {
+    /// This info with the name, entry and bindings of the Worker that `mode` picks.
+    func applying(_ w: ModeWorker) -> ProjectInfo {
+        var i = self
+        i.workerName = w.name
+        i.mainEntry = w.mainEntry ?? i.mainEntry
+        i.compatibilityDate = w.compatibilityDate ?? i.compatibilityDate
+        i.bindings = w.bindings
+        i.varNames = w.varNames
+        // A port in the config belongs to the default Worker; the others get a free one.
+        if w.mode != nil { i.devPort = nil }
+        return i
+    }
 }

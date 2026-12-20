@@ -4,7 +4,8 @@ import Foundation
 enum ProjectInspector {
     static let viteConfigNames = ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.mts", "vite.config.cjs"]
 
-    static func inspect(_ project: Project) -> ProjectInfo {
+    /// `env` lets cf configs with several Workers be loaded with node (see `CfModes`); without it they're read as text only.
+    static func inspect(_ project: Project, env: [String: String]? = nil) -> ProjectInfo {
         var info = ProjectInfo()
         let dir = project.path
         let configURL = URL(fileURLWithPath: dir).appendingPathComponent(project.configFile)
@@ -18,6 +19,7 @@ enum ProjectInspector {
             info.pagesOutputDir = parsed.pagesOutputDir
             info.bindings = parsed.bindings
             info.varNames = parsed.varNames
+            info.devPort = parsed.devPort
         } catch {
             info.parseError = "Couldn't parse \(project.configFile): \(error.localizedDescription)"
         }
@@ -28,6 +30,10 @@ enum ProjectInspector {
         info.wranglerVersion = installedVersion(of: "wrangler", from: dir)
         info.vitePluginVersion = installedVersion(of: "@cloudflare/vite-plugin", from: dir)
         info.cfVersion = installedVersion(of: "cf", from: dir)
+        if info.configKind == .ts, info.devPort == nil,
+           let text = try? String(contentsOfFile: (dir as NSString).appendingPathComponent("wrangler.config.ts"), encoding: .utf8) {
+            info.devPort = ConfigParser.devPort(inTS: text)
+        }
         info.depsInstalled = info.configKind == .ts ? info.cfVersion != nil : info.wranglerVersion != nil
         let scriptDir = info.scriptRoot ?? dir
         info.hasDevScript = hasDevScript(dir: scriptDir)
@@ -37,6 +43,17 @@ enum ProjectInspector {
             FileManager.default.fileExists(atPath: ($0 as NSString).appendingPathComponent("node_modules"))
         }
         info.detectedMode = detectMode(info: info, dirs: [dir, scriptDir])
+        info.repoRoot = ProjectScanner.repoRoot(of: dir)
+        if info.configKind == .ts, let env, let text = try? String(contentsOf: configURL, encoding: .utf8) {
+            let modes = CfModes.candidates(in: text)
+            if !modes.isEmpty {
+                let workers = CfModes.load(dir: dir, configFile: project.configFile, modes: modes, env: env)
+                if CfModes.areSeparateWorkers(workers) {
+                    info.modeWorkers = workers
+                    if let w = workers.first(where: { $0.mode == project.mode }) { info = info.applying(w) }
+                }
+            }
+        }
         return info
     }
 

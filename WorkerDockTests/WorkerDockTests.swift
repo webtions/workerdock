@@ -81,6 +81,12 @@ final class ParsingTests: XCTestCase {
         XCTAssertEqual(OutputParser.detectURL(in: "  ➜  Local:   http://localhost:5173/", mode: .vite)?.port, 5173)
     }
 
+    func testCloudflareInternalURLsAreNotTheSite() {
+        XCTAssertNil(OutputParser.detectURL(in: #"    curl "http://localhost:8899/cdn-cgi/local/scheduled""#, mode: .cf))
+        XCTAssertEqual(OutputParser.detectURL(in: "[wrangler:info] Ready on http://localhost:8899", mode: .cf)?.absoluteString, "http://localhost:8899")
+        XCTAssertEqual(OutputParser.detectURL(in: "  ➜  Local:   http://localhost:5173/", mode: .cf)?.absoluteString, "http://localhost:5173/")
+    }
+
     func testPortInUseIsDetected() {
         XCTAssertEqual(OutputParser.detectPortInUse(in: "✘ [ERROR] Address already in use (127.0.0.1:8788). Please check"), 8788)
         XCTAssertEqual(OutputParser.detectPortInUse(in: "Error: listen EADDRINUSE: address already in use :::4321"), 4321)
@@ -260,6 +266,85 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertEqual(info.bindings.map(\.kind), [.d1, .kv, .queue])
         XCTAssertEqual(info.bindings.first?.detail, "app-db")
         XCTAssertEqual(PackageManager.pnpm.execCf, "pnpm exec cf")
+    }
+
+    func testCfConfigWithSeveralWorkersKeepsTheDefaultNameAndPort() throws {
+        let dir = root.appendingPathComponent("multi")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try """
+        const DB = bindings.d1({ name: "analytics", id: "x" });
+        const dash = { worker: { name: "dash", entrypoint: "src/worker.js", env: { DEBUG: bindings.text("false"), DB } } };
+        const cron = { worker: { name: "dash-cron", env: { DEBUG: bindings.text("false"), DB } } };
+        export default defineConfig(({ mode }) => mode === undefined ? dash : cron);
+        """.write(to: dir.appendingPathComponent("cloudflare.config.ts"), atomically: true, encoding: .utf8)
+        try "export default defineWranglerConfig(() => ({ dev: { ip: \"127.0.0.1\", port: 8787 } }));"
+            .write(to: dir.appendingPathComponent("wrangler.config.ts"), atomically: true, encoding: .utf8)
+        let info = ProjectInspector.inspect(Project(path: dir.path, configFile: "cloudflare.config.ts", name: "multi"))
+        XCTAssertEqual(info.workerName, "dash")
+        XCTAssertEqual(info.bindings.map(\.name), ["DB"])
+        XCTAssertEqual(info.varNames, ["DEBUG"])
+        XCTAssertEqual(info.devPort, 8787)
+    }
+
+    func testWorktreeCopiesAreSkippedAndRepoIsFound() throws {
+        let fm = FileManager.default
+        let repo = root.appendingPathComponent("repo")
+        try fm.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        for app in ["apps/api", "apps/web"] {
+            try fm.createDirectory(at: repo.appendingPathComponent(app), withIntermediateDirectories: true)
+            try "{}".write(to: repo.appendingPathComponent("\(app)/wrangler.jsonc"), atomically: true, encoding: .utf8)
+        }
+        let copy = root.appendingPathComponent("old/copy")
+        try fm.createDirectory(at: copy.appendingPathComponent("apps/api"), withIntermediateDirectories: true)
+        try "gitdir: /x/repo/.git/worktrees/copy\n".write(to: copy.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+        try "{}".write(to: copy.appendingPathComponent("apps/api/wrangler.jsonc"), atomically: true, encoding: .utf8)
+        let agent = repo.appendingPathComponent(".claude/worktrees/a1/apps/api")
+        try fm.createDirectory(at: agent, withIntermediateDirectories: true)
+        try "{}".write(to: agent.appendingPathComponent("wrangler.jsonc"), atomically: true, encoding: .utf8)
+
+        let dirs = ProjectScanner.scan(root: root.path).map(\.dir)
+        XCTAssertTrue(dirs.contains { $0.hasSuffix("/repo/apps/api") })
+        XCTAssertTrue(dirs.contains { $0.hasSuffix("/repo/apps/web") })
+        XCTAssertFalse(dirs.contains { $0.contains("/old/copy") })
+        XCTAssertFalse(dirs.contains { $0.contains("/.claude/") })
+        XCTAssertEqual(ProjectScanner.repoRoot(of: repo.appendingPathComponent("apps/web").path), (repo.path as NSString).standardizingPath)
+    }
+
+    func testCfModeNamesAreFoundAndHelperOutputIsRead() {
+        let text = """
+        export default defineConfig(({ mode }) => {
+          if (mode === undefined) return dash;
+          if (mode === "cron") return cron;
+          if ("tracker" === mode) return tracker;
+          switch (ctx.mode) { case "staging": return s; }
+        });
+        """
+        XCTAssertEqual(CfModes.candidates(in: text), ["cron", "tracker", "staging"])
+        XCTAssertEqual(CfModes.candidates(in: "export default defineConfig({ worker: { name: \"x\" } })"), [])
+
+        let json = #"[{"mode":"-","name":"dash","main":"src/worker.js","bindings":[{"name":"DB","type":"d1","detail":"analytics"},{"name":"SALTS","type":"kv"}],"vars":["DEBUG"]},{"mode":"cron","name":"dash-cron","bindings":[],"vars":[]}]"#
+        let workers = CfModes.parse(Data(json.utf8))
+        XCTAssertEqual(workers.map(\.name), ["dash", "dash-cron"])
+        XCTAssertEqual(workers.map(\.mode), [nil, "cron"])
+        XCTAssertEqual(workers[0].bindings.map(\.kind), [.d1, .kv])
+        XCTAssertEqual(workers[0].bindings.first?.detail, "analytics")
+
+        XCTAssertTrue(CfModes.areSeparateWorkers([
+            ModeWorker(mode: nil, name: "dash", mainEntry: "src/worker.js", bindings: [], varNames: []),
+            ModeWorker(mode: "cron", name: "dash-cron", mainEntry: "src/cron-worker.js", bindings: [], varNames: []),
+        ]))
+        XCTAssertFalse(CfModes.areSeparateWorkers([
+            ModeWorker(mode: nil, name: "site", mainEntry: nil, bindings: [], varNames: []),
+            ModeWorker(mode: "preview", name: "site-preview", mainEntry: nil, bindings: [], varNames: []),
+        ]), "a renamed preview of the same code is an environment, not a second Worker")
+
+        var info = ProjectInfo()
+        info.devPort = 8787
+        XCTAssertEqual(info.applying(workers[0]).devPort, 8787)
+        XCTAssertNil(info.applying(workers[1]).devPort, "only the default Worker keeps the config's port")
+        var p = Project(path: "/x/app", configFile: "cloudflare.config.ts", name: "dash-cron")
+        p.mode = "cron"
+        XCTAssertEqual(p.id, "/x/app#cron")
     }
 
     func testAstroPagesProjectRunsItsOwnDevScript() throws {
@@ -502,6 +587,21 @@ final class EndToEndTests: XCTestCase {
         XCTAssertFalse(model.info(p.id)!.depsInstalled)
         await model.startAsync(p.id)
         XCTAssertEqual(model.runtime(p.id).status, .error("Dependencies not installed"))
+    }
+
+    func testRepoIsStarredAsAWhole() async throws {
+        let model = AppModel()
+        XCTAssertNil(model.addProjectFolder(project.path))
+        var a = model.projects[0]
+        a.favorite = true
+        let b = Project(path: "/x/repo/b", configFile: "wrangler.jsonc", name: "b")
+        let g = ProjectGroup(repo: "/x/repo", projects: [a, b])
+        XCTAssertTrue(model.isFavorite(.group(g)), "a Worker starred earlier stars its repo")
+        model.setFavorite(g, false)
+        XCTAssertFalse(model.projects[0].isFavorite, "unstarring the repo clears its Workers' stars")
+        XCTAssertFalse(model.isFavorite(.group(ProjectGroup(repo: "/x/repo", projects: [model.projects[0], b]))))
+        model.setFavorite(g, true)
+        XCTAssertTrue(model.isFavorite(.group(ProjectGroup(repo: "/x/repo", projects: [model.projects[0], b]))))
     }
 
     func testAddSingleProjectHideAndRemove() async throws {
