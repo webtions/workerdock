@@ -33,7 +33,8 @@ enum OutputParser {
     static func detectURL(in line: String, mode: RunModeKind) -> URL? {
         if let u = firstMatch(ready, in: line) { return normalize(u) }
         guard mode != .wrangler, mode != .pages else { return nil }
-        if let u = firstMatch(local, in: line) { return normalize(u) }
+        // Skip Cloudflare's internal endpoints (e.g. a `curl ".../cdn-cgi/local/scheduled"` hint): they're never the site.
+        if let u = firstMatch(local, in: line), !u.contains("/cdn-cgi/") { return normalize(u) }
         return nil
     }
 
@@ -67,7 +68,7 @@ enum OutputParser {
     }
 
     private static func normalize(_ raw: String) -> URL? {
-        var s = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,;)"))
+        var s = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,;)\"'`"))
         s = s.replacingOccurrences(of: "0.0.0.0", with: "localhost")
         guard let u = URL(string: s), u.port != nil else { return nil }
         return u
