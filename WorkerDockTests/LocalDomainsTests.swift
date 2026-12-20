@@ -30,3 +30,33 @@ final class LocalDomainsTests: XCTestCase {
         XCTAssertEqual(AppModel.slug("!!!"), "app")
     }
 }
+
+final class TakenNamesTests: XCTestCase {
+    func testFindsHerdLocalAndHostsNames() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("taken-\(UUID().uuidString)")
+        let valet = home.appendingPathComponent("Library/Application Support/Herd/config/valet")
+        let parked = home.appendingPathComponent("Herd")
+        let fm = FileManager.default
+        try fm.createDirectory(at: valet.appendingPathComponent("Sites/linked-site"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: valet.appendingPathComponent("Nginx"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: parked.appendingPathComponent("parked-site"), withIntermediateDirectories: true)
+        try Data().write(to: valet.appendingPathComponent("Nginx/proxied.test.conf"))
+        try #"{"tld":"test","paths":["\#(parked.path)"]}"#.write(to: valet.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+        let local = home.appendingPathComponent("Library/Application Support/Local")
+        try fm.createDirectory(at: local, withIntermediateDirectories: true)
+        try #"{"a":{"domain":"wp-site.test"}}"#.write(to: local.appendingPathComponent("sites.json"), atomically: true, encoding: .utf8)
+        let hosts = home.appendingPathComponent("hosts")
+        try "127.0.0.1 localhost\n127.0.0.1 manual.test # mine\n::1 ours.test # WorkerDock\n".write(to: hosts, atomically: true, encoding: .utf8)
+        defer { try? fm.removeItem(at: home) }
+
+        let taken = TakenNames.scan(tld: "test", home: home, hostsFile: hosts.path)
+        XCTAssertEqual(taken["linked-site.test"], "Herd")
+        XCTAssertEqual(taken["parked-site.test"], "Herd")
+        XCTAssertEqual(taken["proxied.test"], "Herd")
+        XCTAssertEqual(taken["wp-site.test"], "Local")
+        XCTAssertEqual(taken["manual.test"], "/etc/hosts")
+        XCTAssertNil(taken["ours.test"])
+        XCTAssertNil(taken["localhost"])
+        XCTAssertTrue(TakenNames.scan(tld: "localhost", home: home, hostsFile: hosts.path).isEmpty)
+    }
+}

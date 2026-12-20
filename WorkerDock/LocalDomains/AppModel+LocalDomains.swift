@@ -19,7 +19,9 @@ extension AppModel {
     /// Every visible project's address name, unique: a second "api" becomes "api-2".
     func addressNames() -> [String: String] {
         var names: [String: String] = [:]
-        var used = Set<String>()
+        let suffix = "." + localTLD
+        // Names Herd, Valet, Local or /etc/hosts already use are never taken over.
+        var used = Set(takenHosts.keys.compactMap { $0.hasSuffix(suffix) ? String($0.dropLast(suffix.count)) : nil })
         // Projects with a name set by hand keep it; the rest are numbered around them.
         let ordered = visibleProjects.sorted { ($0.address != nil ? 0 : 1, $0.path) < ($1.address != nil ? 0 : 1, $1.path) }
         for p in ordered {
@@ -54,16 +56,48 @@ extension AppModel {
         return URL(string: clean.absoluteString + path) ?? clean
     }
 
-    func setAddress(_ id: String, _ name: String?) {
-        let typed = name?.trimmingCharacters(in: .whitespaces) ?? ""
-        setProjectAddress(id, typed.isEmpty ? nil : Self.slug(typed))
+    enum AddressResult: Equatable {
+        case saved(String)
+        case taken(host: String, by: String)
+    }
+
+    /// The project's preferred name: set by hand, or from its own name.
+    func preferredAddress(_ p: Project) -> String { Self.slug(p.address ?? displayName(p)) }
+
+    /// Why a project isn't at its preferred address, e.g. "trigv-html.test is used by Herd".
+    func addressNote(_ id: String) -> String? {
+        guard let p = project(id), let actual = addressNames()[id] else { return nil }
+        let wanted = preferredAddress(p)
+        guard wanted != actual else { return nil }
+        let host = "\(wanted).\(localTLD)"
+        let owner = takenHosts[host] ?? visibleProjects.first { $0.id != id && addressNames()[$0.id] == wanted }.map(displayName) ?? "another project"
+        return "\(host) is used by \(owner), so this project uses \(actual).\(localTLD)."
+    }
+
+    /// Saves a name typed by the user, unless another app, the hosts file or another project uses it.
+    /// An empty name goes back to the automatic one.
+    func setAddress(_ id: String, _ typed: String) -> AddressResult {
+        takenHosts = TakenNames.scan(tld: localTLD)
+        let trimmed = typed.trimmingCharacters(in: .whitespaces)
+        let name = trimmed.isEmpty ? nil : Self.slug(trimmed)
+        if let name {
+            let host = "\(name).\(localTLD)"
+            if let owner = takenHosts[host] { return .taken(host: host, by: owner) }
+            let names = addressNames()
+            if let other = visibleProjects.first(where: { $0.id != id && names[$0.id] == name }) {
+                return .taken(host: host, by: displayName(other))
+            }
+        }
+        setProjectAddress(id, name)
         refreshLocalDomains()
+        return .saved("https://\(addressNames()[id] ?? name ?? "").\(localTLD)")
     }
 
     /// Starts or stops the proxy and DNS to match the settings, and re-issues the certificate when names change.
     func refreshLocalDomains() {
         guard !isDemo else { return }
         localStatus = LocalDomainSetup.status()
+        takenHosts = TakenNames.scan(tld: localTLD)
         guard settings.localDomains, localStatus.ready else {
             localProxy.stop(); issuedHosts = []
             if localStatus.installed { LocalDomainSetup.writeHostsList([]) }

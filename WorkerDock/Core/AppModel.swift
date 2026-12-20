@@ -207,6 +207,8 @@ final class AppModel {
     var localError: String?
     var localBusy = false
     var issuedHosts: [String] = []
+    /// Host names other apps or the user already use (see TakenNames).
+    var takenHosts: [String: String] = [:]
 
     /// Repos starred as a whole (see `isFavorite(_:)`).
     private(set) var favoriteRepos: Set<String> = []
