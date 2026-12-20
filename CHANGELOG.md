@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0
+- Works with the cf CLI. WorkerDock finds projects that use Cloudflare's new `cf` CLI and starts them with `cf dev`. These projects have a `cloudflare.config.ts` file. Their bindings show as usual.
+- Monorepos in one row. A repo with several Workers shows as one row that opens to list them, with how many are running. You can star the whole repo.
+- One config, several Workers. When a `cloudflare.config.ts` gives a different Worker for each `--mode`, each Worker shows in the list and starts on its own.
+- Clean local addresses. Open running projects at `https://name.test` or `https://name.localhost` instead of localhost and a port. Set it up once in Settings with your password.
+- Works next to Herd, Valet and Local. WorkerDock never takes an address that one of these apps already uses. Each project's Settings tab shows its address, and you can change it.
+- Rescan button. Rescan your folders with the button next to + at the bottom of the sidebar.
+- No more duplicates from git worktrees. WorkerDock skips copies of a project in other worktrees.
+- Your port stays. WorkerDock uses the port set in the project's own config, so tools that point at it keep working.
+- Fixed: for a Worker with scheduled jobs, the site button could open a test link instead of the site.
+
 ## 0.1.2
 - Fixed: a project favorited with its star could not be removed from Favorites afterwards. The star showed empty and did nothing.
 - New installer window: a designed background with an arrow from WorkerDock to Applications and a short first-launch hint.
