@@ -106,6 +106,8 @@ final class AppModel {
                 await refreshExternal()
                 offerToStopOrphans()
                 updateWatcher()
+                // Folders change while the app is closed; scan once so the list is current without a manual rescan.
+                if !roots.isEmpty { rescan() }
             }
             // Debug hook: lets scripts exercise "Add Root Folder" without the file picker.
             let env = ProcessInfo.processInfo.environment
