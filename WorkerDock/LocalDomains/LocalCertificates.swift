@@ -31,6 +31,13 @@ enum LocalCertificates {
         return caCert
     }
 
+    private static let issueQueue = DispatchQueue(label: "dev.workerdock.certificates")
+
+    /// `identity(for:)`, one call at a time: every issue writes the same files.
+    static func issueSerially(for hosts: [String]) throws -> SecIdentity {
+        try issueQueue.sync { try identity(for: hosts) }
+    }
+
     /// Issues a certificate for exactly these host names and returns it as a TLS identity.
     static func identity(for hosts: [String]) throws -> SecIdentity {
         try ensureCA()
@@ -63,8 +70,10 @@ enum LocalCertificates {
     private static func loadIdentity(_ url: URL) throws -> SecIdentity {
         let data = try Data(contentsOf: url)
         var options: [String: Any] = [kSecImportExportPassphrase as String: p12Password]
-        // Keep it out of the user's keychain where the OS allows it.
+        // Keep it out of the user's login keychain. macOS 15 can import to memory; before that, use a private
+        // keychain file that only ever holds the current certificate.
         if #available(macOS 15.0, *) { options[kSecImportToMemoryOnly as String] = true }
+        else { options[kSecImportExportKeychain as String] = try privateKeychain() }
         var items: CFArray?
         let status = SecPKCS12Import(data as CFData, options as CFDictionary, &items)
         guard status == errSecSuccess, let list = items as? [[String: Any]],
@@ -72,6 +81,37 @@ enum LocalCertificates {
             throw Failure(message: "Couldn't load the local certificate (\(status)).")
         }
         return id as! SecIdentity
+    }
+
+    /// Two keychain files used in turn, so the certificate being served is never deleted while a new one is made.
+    nonisolated(unsafe) private static var useSecondKeychain = false
+
+    /// A keychain file in WorkerDock's folder, recreated for each certificate so old keys never pile up.
+    private static func privateKeychain() throws -> SecKeychain {
+        useSecondKeychain.toggle()
+        let path = folder.appendingPathComponent(useSecondKeychain ? "leaf-b.keychain-db" : "leaf-a.keychain-db").path
+        var existing: SecKeychain?
+        if FileManager.default.fileExists(atPath: path), SecKeychainOpen(path, &existing) == errSecSuccess, let existing {
+            SecKeychainDelete(existing)
+        }
+        try? FileManager.default.removeItem(atPath: path)
+        var keychain: SecKeychain?
+        let password = p12Password
+        let status = SecKeychainCreate(path, UInt32(password.utf8.count), password, false, nil, &keychain)
+        guard status == errSecSuccess, let keychain else { throw Failure(message: "Couldn't create a keychain for the local certificate (\(status)).") }
+        SecKeychainUnlock(keychain, UInt32(password.utf8.count), password, true)
+        // SecKeychainCreate adds it to the search list; take it out so it never shows up in other apps.
+        var list: CFArray?
+        if SecKeychainCopySearchList(&list) == errSecSuccess, let current = list as? [SecKeychain] {
+            let kept = current.filter { kc in
+                var length: UInt32 = 1024
+                var buffer = [CChar](repeating: 0, count: 1024)
+                SecKeychainGetPath(kc, &length, &buffer)
+                return String(cString: buffer) != path
+            }
+            SecKeychainSetSearchList(kept as CFArray)
+        }
+        return keychain
     }
 
     private static func openssl(_ args: [String]) throws {
