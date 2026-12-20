@@ -87,6 +87,7 @@ final class AppModel {
         if let r = Persistence.load(Registry.self, file: "registry.json") {
             roots = r.roots
             projects = r.projects
+            favoriteRepos = Set(r.favoriteRepos ?? [])
         }
         for p in projects { _ = runtime(p.id) }
         selection = visibleProjects.first?.id
@@ -192,6 +193,9 @@ final class AppModel {
 
     func info(_ id: String) -> ProjectInfo? { infos[id] }
 
+    /// Repos starred as a whole (see `isFavorite(_:)`).
+    private(set) var favoriteRepos: Set<String> = []
+
     var visibleProjects: [Project] {
         projects
             .filter { showHidden || !$0.hidden }
@@ -242,7 +246,7 @@ final class AppModel {
 
     private func saveRegistry() {
         guard !isDemo else { return }
-        Persistence.save(Registry(roots: roots, projects: projects), file: "registry.json")
+        Persistence.save(Registry(roots: roots, projects: projects, favoriteRepos: favoriteRepos.sorted()), file: "registry.json")
     }
 
     private func update(_ id: String, _ change: (inout Project) -> Void) {
@@ -254,6 +258,27 @@ final class AppModel {
     func setRunMode(_ id: String, _ mode: RunModeKind?) { update(id) { $0.runModeOverride = mode } }
     func setCustomCommand(_ id: String, _ cmd: String) { update(id) { $0.customCommand = cmd } }
     func setPort(_ id: String, _ port: Int?) { update(id) { $0.port = port } }
+    /// A repo with several Workers is starred as a whole, so its Workers never split between sections.
+    /// A Worker starred before repos could be starred counts as starring its repo.
+    func isFavorite(_ e: ProjectEntry) -> Bool {
+        switch e {
+        case .single(let p): return p.isFavorite
+        case .group(let g): return favoriteRepos.contains(g.repo) || g.projects.contains(where: \.isFavorite)
+        }
+    }
+
+    func setFavorite(_ g: ProjectGroup, _ favorite: Bool) {
+        if favorite {
+            favoriteRepos.insert(g.repo)
+        } else {
+            favoriteRepos.remove(g.repo)
+            for p in g.projects where p.isFavorite {
+                if let i = projects.firstIndex(where: { $0.id == p.id }) { projects[i].favorite = nil }
+            }
+        }
+        saveRegistry()
+    }
+
     func setFavorite(_ id: String, _ favorite: Bool) {
         update(id) { $0.favorite = favorite ? true : nil }
     }

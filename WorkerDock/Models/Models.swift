@@ -364,6 +364,8 @@ struct AppSettings: Codable, Equatable {
 struct Registry: Codable {
     var roots: [String] = []
     var projects: [Project] = []
+    /// Repos (git checkouts with several Workers) starred as a whole. Optional so older registries load.
+    var favoriteRepos: [String]?
 }
 
 struct RunningRecord: Codable {
@@ -387,6 +389,12 @@ enum ProjectEntry: Identifiable {
         switch self {
         case .single(let p): return p.id
         case .group(let g): return g.id
+        }
+    }
+    var projectIDs: [String] {
+        switch self {
+        case .single(let p): return [p.id]
+        case .group(let g): return g.projects.map(\.id)
         }
     }
 }

@@ -11,11 +11,12 @@ struct MenuBarContent: View {
             Text("No projects yet")
         } else {
             // Favorites, then projects with something running, then the rest. Workers of one repo share a submenu.
-            let favorites = projects.filter { $0.isFavorite }
-            let entries = model.groupedEntries(projects.filter { !$0.isFavorite })
+            let all = model.groupedEntries(projects)
+            let favorites = all.filter(model.isFavorite)
+            let entries = all.filter { !model.isFavorite($0) }
             let active = entries.filter(isActive)
             let idle = entries.filter { !isActive($0) }
-            ForEach(favorites) { ProjectMenu(project: $0) }
+            ForEach(favorites) { EntryMenu(entry: $0) }
             if !favorites.isEmpty && !entries.isEmpty { Divider() }
             ForEach(active) { EntryMenu(entry: $0) }
             if !active.isEmpty && !idle.isEmpty { Divider() }

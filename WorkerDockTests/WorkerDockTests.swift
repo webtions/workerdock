@@ -589,6 +589,21 @@ final class EndToEndTests: XCTestCase {
         XCTAssertEqual(model.runtime(p.id).status, .error("Dependencies not installed"))
     }
 
+    func testRepoIsStarredAsAWhole() async throws {
+        let model = AppModel()
+        XCTAssertNil(model.addProjectFolder(project.path))
+        var a = model.projects[0]
+        a.favorite = true
+        let b = Project(path: "/x/repo/b", configFile: "wrangler.jsonc", name: "b")
+        let g = ProjectGroup(repo: "/x/repo", projects: [a, b])
+        XCTAssertTrue(model.isFavorite(.group(g)), "a Worker starred earlier stars its repo")
+        model.setFavorite(g, false)
+        XCTAssertFalse(model.projects[0].isFavorite, "unstarring the repo clears its Workers' stars")
+        XCTAssertFalse(model.isFavorite(.group(ProjectGroup(repo: "/x/repo", projects: [model.projects[0], b]))))
+        model.setFavorite(g, true)
+        XCTAssertTrue(model.isFavorite(.group(ProjectGroup(repo: "/x/repo", projects: [model.projects[0], b]))))
+    }
+
     func testAddSingleProjectHideAndRemove() async throws {
         let model = AppModel()
         XCTAssertNotNil(model.addProjectFolder(tmp.path), "folder without config must be rejected")

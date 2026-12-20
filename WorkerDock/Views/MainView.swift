@@ -97,30 +97,29 @@ struct SidebarView: View {
     var body: some View {
         @Bindable var model = model
         let projects = filtered
-        let favorites = projects.filter { $0.isFavorite }
-        let rest = projects.filter { !$0.isFavorite }
+        // Group over every visible project first, so a repo is decided once and never splits between sections.
+        let entries = model.groupedEntries(model.visibleProjects)
+        let favoriteIDs = Set(entries.filter(model.isFavorite).flatMap(\.projectIDs))
+        let favEntries = entries.filter(model.isFavorite)
+        let restEntries = entries.filter { !model.isFavorite($0) }
         // While searching, show matches flat so nothing hides inside a closed group.
-        let items: [SidebarItem] = query.isEmpty ? flatten(model.groupedEntries(rest)) : rest.map { .project($0, nested: false) }
-        let visibleIDs = favorites.map(\.id) + items.compactMap(\.projectID)
+        let favorites: [SidebarItem] = query.isEmpty ? flatten(favEntries)
+            : projects.filter { favoriteIDs.contains($0.id) }.map { .project($0, nested: false) }
+        let items: [SidebarItem] = query.isEmpty ? flatten(restEntries)
+            : projects.filter { !favoriteIDs.contains($0.id) }.map { .project($0, nested: false) }
+        let visibleIDs = favorites.compactMap(\.projectID) + items.compactMap(\.projectID)
         let activeIDs = projects.filter { model.runtime($0.id).status.isActive }.map(\.id)
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
                 if !favorites.isEmpty {
-                    sectionHeader("Favorites", count: favorites.count)
-                    ForEach(favorites) { row($0) }
+                    sectionHeader("Favorites", count: favorites.filter(\.isTopLevel).count)
+                    ForEach(favorites) { itemView($0) }
                 }
                 if !items.isEmpty {
                     // The count matches the rows shown when groups are closed.
                     sectionHeader("Projects", count: items.filter(\.isTopLevel).count)
-                    ForEach(items) { item in
-                        switch item {
-                        case .group(let g):
-                            RepoGroupRow(group: g, open: expanded.contains(g.repo), hoveredID: $hoveredID) { toggle(g.repo) }
-                        case let .project(p, nested):
-                            row(p).padding(.leading, nested ? Space.l : 0)
-                        }
-                    }
+                    ForEach(items) { itemView($0) }
                 }
             }
             .padding(.horizontal, Space.s)
@@ -160,6 +159,16 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
     }
 
+    @ViewBuilder private func itemView(_ item: SidebarItem) -> some View {
+        switch item {
+        case .group(let g):
+            RepoGroupRow(group: g, open: expanded.contains(g.repo), hoveredID: $hoveredID) { toggle(g.repo) }
+                .contextMenu { RepoContextMenu(group: g) }
+        case let .project(p, nested):
+            row(p, inGroup: nested).padding(.leading, nested ? Space.l : 0)
+        }
+    }
+
     private func flatten(_ entries: [ProjectEntry]) -> [SidebarItem] {
         entries.flatMap { e -> [SidebarItem] in
             switch e {
@@ -179,7 +188,7 @@ struct SidebarView: View {
     /// Opens the group holding this project, so a selected or starting Worker is never hidden.
     private func openGroup(containing id: String?) {
         guard let id, let repo = model.info(id)?.repoRoot, !expanded.contains(repo),
-              model.visibleProjects.filter({ !$0.isFavorite && model.info($0.id)?.repoRoot == repo }).count > 1 else { return }
+              model.visibleProjects.filter({ model.info($0.id)?.repoRoot == repo }).count > 1 else { return }
         toggle(repo)
     }
 
@@ -244,9 +253,9 @@ struct SidebarView: View {
         .padding(.horizontal, Space.m).padding(.top, Space.m).padding(.bottom, Space.xs)
     }
 
-    private func row(_ project: Project) -> some View {
-        SidebarRow(project: project, selected: model.selection == project.id, hoveredID: $hoveredID)
-            .contextMenu { SidebarContextMenu(project: project) }
+    private func row(_ project: Project, inGroup: Bool = false) -> some View {
+        SidebarRow(project: project, selected: model.selection == project.id, hoveredID: $hoveredID, canFavorite: !inGroup)
+            .contextMenu { SidebarContextMenu(project: project, canFavorite: !inGroup) }
             .transition(.opacity)
     }
 }
@@ -256,6 +265,8 @@ struct SidebarRow: View {
     let project: Project
     let selected: Bool
     @Binding var hoveredID: String?
+    /// Workers inside a repo group are starred through the repo, not one by one.
+    var canFavorite = true
     private var hover: Bool { hoveredID == project.id }
     /// Read from the model, not the copy this row was created with: a row that moves between sections can hold a stale copy.
     private var isFavorite: Bool { model.project(project.id)?.isFavorite ?? project.isFavorite }
@@ -285,12 +296,14 @@ struct SidebarRow: View {
             .onTapGesture { model.selection = project.id }
             if hover {
                 HStack(spacing: 2) {
-                    Button { model.setFavorite(project.id, !isFavorite) } label: {
-                        Icon(isFavorite ? "star-filled" : "star", size: 12)
-                            .foregroundStyle(isFavorite ? Brand.warning : Brand.muted)
+                    if canFavorite {
+                        Button { model.setFavorite(project.id, !isFavorite) } label: {
+                            Icon(isFavorite ? "star-filled" : "star", size: 12)
+                                .foregroundStyle(isFavorite ? Brand.warning : Brand.muted)
+                        }
+                        .buttonStyle(DockIconButtonStyle(size: 22))
+                        .help(isFavorite ? "Remove from Favorites" : "Add to Favorites")
                     }
-                    .buttonStyle(DockIconButtonStyle(size: 22))
-                    .help(isFavorite ? "Remove from Favorites" : "Add to Favorites")
                     if rt.status != .starting {
                         Button { active ? model.stop(project.id) : model.start(project.id) } label: {
                             Icon(active ? "square" : "play", size: 12)
@@ -332,12 +345,15 @@ struct SidebarRow: View {
 struct SidebarContextMenu: View {
     @Environment(AppModel.self) private var model
     let project: Project
+    var canFavorite = true
 
     var body: some View {
         let active = model.runtime(project.id).status.isActive
         Button(active ? "Stop" : "Start") { active ? model.stop(project.id) : model.start(project.id) }
-        let isFavorite = model.project(project.id)?.isFavorite ?? project.isFavorite
-        Button(isFavorite ? "Remove from Favorites" : "Add to Favorites") { model.setFavorite(project.id, !isFavorite) }
+        if canFavorite {
+            let isFavorite = model.project(project.id)?.isFavorite ?? project.isFavorite
+            Button(isFavorite ? "Remove from Favorites" : "Add to Favorites") { model.setFavorite(project.id, !isFavorite) }
+        }
         Button("Reveal in Finder") { model.reveal(project.id) }
         Divider()
         Button(project.hidden ? "Show Project" : "Hide Project") { model.setHidden(project.id, !project.hidden) }
@@ -384,6 +400,15 @@ struct RepoGroupRow: View {
                     .font(.dCaption).foregroundStyle(Brand.muted).lineLimit(1)
             }
             Spacer(minLength: Space.xs)
+            if hover {
+                let starred = model.isFavorite(.group(group))
+                Button { model.setFavorite(group, !starred) } label: {
+                    Icon(starred ? "star-filled" : "star", size: 12)
+                        .foregroundStyle(starred ? Brand.warning : Brand.muted)
+                }
+                .buttonStyle(DockIconButtonStyle(size: 22))
+                .help(starred ? "Remove from Favorites" : "Add to Favorites")
+            }
             Group {
                 if hover {
                     Icon("chevron-right", size: 12)
@@ -407,5 +432,16 @@ struct RepoGroupRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint(open ? "Hide its Workers" : "Show its Workers")
+    }
+}
+
+struct RepoContextMenu: View {
+    @Environment(AppModel.self) private var model
+    let group: ProjectGroup
+
+    var body: some View {
+        let starred = model.isFavorite(.group(group))
+        Button(starred ? "Remove from Favorites" : "Add to Favorites") { model.setFavorite(group, !starred) }
+        Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: group.repo)]) }
     }
 }
