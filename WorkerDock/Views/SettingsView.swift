@@ -246,7 +246,7 @@ struct LocalAddressRows: View {
             Toggle("Open projects at clean addresses", isOn: $model.settings.localDomains)
         }
         Text(installed
-             ? "Running projects open at \(example) instead of localhost and a port. If a browser was open during setup, quit and reopen it once so it picks up the certificate."
+             ? "Running projects open at \(example) instead of localhost and a port."
              : "Open running projects at \(example) instead of localhost and a port. Setup asks for your password once, to trust \(AppInfo.name)'s local certificate and let it answer on ports 443 and 80.")
             .font(.caption).foregroundStyle(.secondary)
 
