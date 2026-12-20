@@ -6,11 +6,11 @@ struct DiscoveredConfig: Hashable {
 }
 
 enum ProjectScanner {
-    static let configNames = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]   // priority order
-    static let skipped: Set<String> = ["node_modules", ".wrangler", ".git", "dist", ".output", ".next", ".localflare"]
+    static let configNames = ["cloudflare.config.ts", "wrangler.jsonc", "wrangler.json", "wrangler.toml"]   // priority order
+    static let skipped: Set<String> = ["node_modules", ".wrangler", ".cloudflare", ".git", "dist", ".output", ".next", ".localflare"]
     static let maxDepth = 8
 
-    /// Recursively finds wrangler configs under `root`. Read-only.
+    /// Recursively finds Cloudflare configs (cf or Wrangler) under `root`. Read-only.
     static func scan(root: String) -> [DiscoveredConfig] {
         let rootURL = URL(fileURLWithPath: root)
         var found: [DiscoveredConfig] = []

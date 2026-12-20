@@ -39,7 +39,7 @@ struct ProjectSettingsView: View {
                             }
                         }
 
-                        if mode == .wrangler || mode == .pages {
+                        if mode == .wrangler || mode == .pages || mode == .cf {
                             Divider().overlay(Brand.borderSoft).padding(.horizontal, Space.m)
                             SettingRow(title: "Port", help: "Allocated from 8787 upward when empty or busy.") {
                                 TextField("auto", text: $portText)

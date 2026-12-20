@@ -114,7 +114,11 @@ struct OverviewView: View {
         if let d = info?.compatibilityDate { rows.append(("Compatibility date", d, false)) }
         if let out = info?.pagesOutputDir { rows.append(("Pages output", out, true)) }
         if let command = model.runCommandSummary(project) { rows.append(("Start command", command, true)) }
-        rows.append(("Wrangler", info?.wranglerVersion ?? (info == nil ? "—" : "not installed"), false))
+        if info?.configKind == .ts {
+            rows.append(("cf CLI", info?.cfVersion ?? "not installed", false))
+        } else {
+            rows.append(("Wrangler", info?.wranglerVersion ?? (info == nil ? "—" : "not installed"), false))
+        }
         if let v = info?.vitePluginVersion { rows.append(("Vite plugin", v, false)) }
         rows.append(("Package manager", info?.packageManager.rawValue ?? "—", false))
         if let ip = project.inspectorPort { rows.append(("Inspector port", String(ip), false)) }

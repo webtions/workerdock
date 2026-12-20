@@ -27,7 +27,8 @@ enum ProjectInspector {
         info.scriptRoot = nearestPackageJSONDir(from: dir)
         info.wranglerVersion = installedVersion(of: "wrangler", from: dir)
         info.vitePluginVersion = installedVersion(of: "@cloudflare/vite-plugin", from: dir)
-        info.depsInstalled = info.wranglerVersion != nil
+        info.cfVersion = installedVersion(of: "cf", from: dir)
+        info.depsInstalled = info.configKind == .ts ? info.cfVersion != nil : info.wranglerVersion != nil
         let scriptDir = info.scriptRoot ?? dir
         info.hasDevScript = hasDevScript(dir: scriptDir)
         info.framework = detectFramework(dirs: [dir, scriptDir])
@@ -87,6 +88,7 @@ enum ProjectInspector {
 
     /// Pages projects can't run under plain `wrangler dev`; framework sites should run their own dev script.
     static func detectMode(info: ProjectInfo, dirs: [String]) -> RunModeKind {
+        if info.configKind == .ts { return .cf }
         if info.pagesOutputDir != nil { return info.hasDevScript ? .devScript : .pages }
         if dirs.contains(where: usesVitePlugin) { return .vite }
         if info.framework != nil && info.hasDevScript { return .devScript }
@@ -153,7 +155,7 @@ enum ExplorerSupport: Equatable {
     case tooOld(package: String, installed: String, required: String, command: String)
 
     static func evaluate(info: ProjectInfo, mode: RunModeKind) -> ExplorerSupport {
-        if mode == .vite, let v = info.vitePluginVersion, let sv = SemVer(v), sv < AppInfo.minExplorerVitePlugin {
+        if mode == .vite || mode == .cf, let v = info.vitePluginVersion, let sv = SemVer(v), sv < AppInfo.minExplorerVitePlugin {
             return .tooOld(package: "@cloudflare/vite-plugin", installed: v,
                            required: AppInfo.minExplorerVitePlugin.description,
                            command: info.packageManager.updateCommand(for: "@cloudflare/vite-plugin"))
