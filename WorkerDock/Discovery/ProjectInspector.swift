@@ -42,6 +42,7 @@ enum ProjectInspector {
             FileManager.default.fileExists(atPath: ($0 as NSString).appendingPathComponent("node_modules"))
         }
         info.detectedMode = detectMode(info: info, dirs: [dir, scriptDir])
+        info.repoRoot = ProjectScanner.repoRoot(of: dir)
         return info
     }
 

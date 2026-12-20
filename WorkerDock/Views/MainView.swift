@@ -84,6 +84,9 @@ struct SidebarView: View {
     /// The one row the mouse is over. A single value for the whole list, so a stale highlight can't linger.
     @State private var hoveredID: String?
     @FocusState private var searchFocused: Bool
+    /// Repos the user opened in the sidebar, remembered between launches (newline-separated paths).
+    @AppStorage("expandedRepos") private var expandedRaw = ""
+    private var expanded: Set<String> { Set(expandedRaw.split(separator: "\n").map(String.init)) }
 
     private var filtered: [Project] {
         let q = query.trimmingCharacters(in: .whitespaces)
@@ -97,6 +100,9 @@ struct SidebarView: View {
         let favorites = projects.filter { $0.isFavorite }
         let running = projects.filter { !$0.isFavorite && model.runtime($0.id).status.isActive }
         let others = projects.filter { !$0.isFavorite && !model.runtime($0.id).status.isActive }
+        // While searching, show matches flat so nothing hides inside a closed group.
+        let items = query.isEmpty ? grouped(others) : others.map { SidebarItem.project($0, nested: false) }
+        let visibleIDs = (favorites + running).map(\.id) + items.compactMap(\.projectID)
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 2) {
@@ -110,7 +116,16 @@ struct SidebarView: View {
                 }
                 if !others.isEmpty {
                     sectionHeader(running.isEmpty && favorites.isEmpty ? "Projects" : "Stopped", count: others.count)
-                    ForEach(others) { row($0) }
+                    ForEach(items) { item in
+                        switch item {
+                        case let .group(repo, name, count):
+                            RepoGroupRow(name: name, count: count, open: expanded.contains(repo), hoveredID: $hoveredID, id: "repo:" + repo) {
+                                toggle(repo)
+                            }
+                        case let .project(p, nested):
+                            row(p).padding(.leading, nested ? Space.l : 0)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, Space.s)
@@ -120,11 +135,12 @@ struct SidebarView: View {
         .scrollContentBackground(.hidden)
         .background(Brand.sidebar)
         .onHover { if !$0 { hoveredID = nil } }
-        .onChange(of: (favorites + running + others).map(\.id)) { _, _ in hoveredID = nil }
+        .onChange(of: visibleIDs) { _, _ in hoveredID = nil }
+        .onChange(of: model.selection, initial: true) { _, id in openGroup(containing: id) }
         .focusable()
         .focusEffectDisabled()
         .onMoveCommand { direction in
-            let ids = (favorites + running + others).map(\.id)
+            let ids = visibleIDs
             guard !ids.isEmpty else { return }
             let current = model.selection.flatMap { ids.firstIndex(of: $0) } ?? -1
             switch direction {
@@ -143,6 +159,43 @@ struct SidebarView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { searchField }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+    }
+
+    /// Projects from one git checkout with two or more Workers collapse under the checkout's name.
+    /// A checkout with a single Worker stays a plain row, as before.
+    private func grouped(_ list: [Project]) -> [SidebarItem] {
+        var byRepo: [String: [Project]] = [:]
+        for p in list { if let r = model.info(p.id)?.repoRoot { byRepo[r, default: []].append(p) } }
+        var entries: [(sortName: String, items: [SidebarItem])] = []
+        var placed = Set<String>()
+        for p in list {
+            if let r = model.info(p.id)?.repoRoot, let members = byRepo[r], members.count > 1 {
+                guard !placed.contains(r) else { continue }
+                placed.insert(r)
+                let name = (r as NSString).lastPathComponent
+                var items = [SidebarItem.group(repo: r, name: name, count: members.count)]
+                if expanded.contains(r) { items += members.map { .project($0, nested: true) } }
+                entries.append((name, items))
+            } else {
+                entries.append((model.displayName(p), [.project(p, nested: false)]))
+            }
+        }
+        return entries
+            .sorted { $0.sortName.localizedCaseInsensitiveCompare($1.sortName) == .orderedAscending }
+            .flatMap(\.items)
+    }
+
+    private func toggle(_ repo: String) {
+        var set = expanded
+        if set.contains(repo) { set.remove(repo) } else { set.insert(repo) }
+        withAnimation(.easeOut(duration: 0.15)) { expandedRaw = set.sorted().joined(separator: "\n") }
+    }
+
+    /// Selecting a project (at launch, from the menu bar or with the arrow keys) opens its group, so it's never hidden.
+    private func openGroup(containing id: String?) {
+        guard let id, let repo = model.info(id)?.repoRoot, !expanded.contains(repo),
+              model.visibleProjects.filter({ model.info($0.id)?.repoRoot == repo }).count > 1 else { return }
+        toggle(repo)
     }
 
     /// Add and Settings live together at the bottom of the sidebar, like Xcode and Finder.
@@ -303,5 +356,55 @@ struct SidebarContextMenu: View {
         if project.rootPath == nil {
             Button("Remove Project", role: .destructive) { model.removeManual(project.id) }
         }
+    }
+}
+
+enum SidebarItem: Identifiable {
+    case group(repo: String, name: String, count: Int)
+    case project(Project, nested: Bool)
+
+    var id: String {
+        switch self {
+        case let .group(repo, _, _): return "repo:" + repo
+        case let .project(p, _): return p.id
+        }
+    }
+    var projectID: String? { if case let .project(p, _) = self { return p.id } else { return nil } }
+}
+
+/// A git checkout holding several Workers. Click to show or hide them.
+struct RepoGroupRow: View {
+    let name: String
+    let count: Int
+    let open: Bool
+    @Binding var hoveredID: String?
+    let id: String
+    let action: () -> Void
+    private var hover: Bool { hoveredID == id }
+
+    var body: some View {
+        HStack(spacing: Space.m) {
+            Icon("chevron-right", size: IconSize.sm)
+                .rotationEffect(.degrees(open ? 90 : 0))
+                .foregroundStyle(Brand.muted)
+                .frame(width: IconSize.md)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(.dBodyMedium).lineLimit(1).truncationMode(.middle).foregroundStyle(Brand.text)
+                Text("\(count) Workers").font(.dCaption).foregroundStyle(Brand.muted).lineLimit(1)
+            }
+            Spacer(minLength: Space.xs)
+        }
+        .padding(.horizontal, Space.m).padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(hover ? Brand.hover : .clear))
+        .onTapGesture(perform: action)
+        .onHover { inside in
+            if inside { hoveredID = id } else if hoveredID == id { hoveredID = nil }
+        }
+        .animation(.easeOut(duration: 0.12), value: hover)
+        .animation(.easeOut(duration: 0.15), value: open)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint(open ? "Hide its Workers" : "Show its Workers")
     }
 }

@@ -204,6 +204,8 @@ struct ProjectInfo {
     var vitePluginVersion: String?
     /// Version of the `cf` package, for projects with a `cloudflare.config.ts`.
     var cfVersion: String?
+    /// The git checkout this project lives in. Projects of one checkout are grouped in the sidebar.
+    var repoRoot: String?
     /// Port set in the project's own config. When set, WorkerDock starts the project on it.
     var devPort: Int?
     var packageManager: PackageManager = .npm
