@@ -203,7 +203,6 @@ final class AppModel {
 
     // Local addresses (see AppModel+LocalDomains.swift).
     let localProxy = LocalProxy()
-    let localDNS = LocalDNS()
     var localStatus = LocalDomainSetup.Status()
     var localError: String?
     var localBusy = false

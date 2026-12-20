@@ -36,14 +36,13 @@ extension AppModel {
 
     /// True when addresses work: the CA is trusted and, for .test, lookups reach WorkerDock.
     var localDomainsReady: Bool {
-        settings.localDomains && localStatus.ready(tld: localTLD) && localProxy.isRunning
+        settings.localDomains && localStatus.ready && localProxy.isRunning
     }
 
     /// https://dash.test, or with WorkerDock's own port when another app holds 443.
     func localURL(_ id: String) -> URL? {
         guard localDomainsReady, let name = addressNames()[id] else { return nil }
-        let port = localStatus.portsInstalled ? "" : ":\(LocalProxy.httpsPort)"
-        return URL(string: "https://\(name).\(localTLD)\(port)")
+        return URL(string: "https://\(name).\(localTLD)")
     }
 
     /// The address to open: the clean one when set up, else the dev server's own.
@@ -65,14 +64,15 @@ extension AppModel {
     func refreshLocalDomains() {
         guard !isDemo else { return }
         localStatus = LocalDomainSetup.status()
-        guard settings.localDomains, localStatus.caTrusted else {
-            localProxy.stop(); localDNS.stop(); issuedHosts = []
+        guard settings.localDomains, localStatus.ready else {
+            localProxy.stop(); issuedHosts = []
+            if localStatus.installed { LocalDomainSetup.writeHostsList([]) }
             return
         }
         let tld = localTLD
         let names = addressNames()
         let hosts = names.values.map { "\($0).\(tld)" }.sorted()
-        if tld == "test" { try? localDNS.start() } else { localDNS.stop() }
+        LocalDomainSetup.writeHostsList(hosts)
         syncLocalRoutes(names: names)
         guard hosts != issuedHosts || !localProxy.isRunning else { return }
         issuedHosts = hosts
@@ -108,7 +108,6 @@ extension AppModel {
     func setUpLocalDomains() {
         localBusy = true
         localError = nil
-        let tld = localTLD
         // The trust step shows macOS's own dialog, which needs the main thread and an active app.
         do {
             try LocalCertificates.ensureCA()
@@ -121,14 +120,14 @@ extension AppModel {
         }
         Task.detached(priority: .userInitiated) { [weak self] in
             var message: String?
-            do { try LocalDomainSetup.install(tld: tld) }
+            do { if !LocalDomainSetup.status().installed { try LocalDomainSetup.install() } }
             catch is LocalDomainSetup.Cancelled { message = nil }
             catch { message = error.localizedDescription }
             await MainActor.run {
                 guard let self else { return }
                 self.localBusy = false
                 self.localError = message
-                self.settings.localDomains = LocalDomainSetup.caIsTrusted()
+                self.settings.localDomains = LocalDomainSetup.status().ready
                 self.issuedHosts = []
                 self.refreshLocalDomains()
             }

@@ -233,7 +233,7 @@ struct LocalAddressRows: View {
         @Bindable var model = model
         let st = model.localStatus
         let tld = model.localTLD
-        let installed = st.caTrusted
+        let installed = st.ready
         let example = "https://\(model.visibleProjects.first.map { AppModel.slug(model.displayName($0)) } ?? "my-app").\(tld)"
 
         Picker("Address ending", selection: $model.settings.localTLD) {
@@ -247,27 +247,23 @@ struct LocalAddressRows: View {
         }
         Text(installed
              ? "Running projects open at \(example) instead of localhost and a port."
-             : "Open running projects at \(example) instead of localhost and a port. Setup asks for your password once, to trust \(AppInfo.name)'s local certificate and let it answer on ports 443 and 80.")
+             : "Open running projects at \(example) instead of localhost and a port. Setup asks for your password once.")
             .font(.caption).foregroundStyle(.secondary)
 
-        if tld == "test" && st.resolverTaken && !st.testResolvesLocally {
-            Label("Another app's .test setting doesn't point to this Mac. Choose .localhost, or remove /etc/resolver/test.",
-                  systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
-        }
         if let owner = st.port443Owner {
-            Label("Port 443 is in use by \(owner), so addresses include :\(String(LocalProxy.httpsPort)).",
-                  systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+            Label("\(owner) is using port 443 on ::1, so setup can't finish. Quit it and try again.",
+                  systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
         }
         if let error = model.localError {
             Label(error, systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red)
         }
 
         HStack {
-            if !installed || (tld == "test" && !st.testResolvesLocally && !st.resolverTaken) || (!st.portsInstalled && st.port443Owner == nil) {
-                Button(installed ? "Finish Setup…" : "Set Up…") { model.setUpLocalDomains() }
-                    .disabled(model.localBusy)
+            if !installed {
+                Button("Set Up…") { model.setUpLocalDomains() }
+                    .disabled(model.localBusy || st.port443Owner != nil)
             }
-            if installed {
+            if installed || st.caTrusted {
                 Button("Remove Setup…", role: .destructive) { model.removeLocalDomains() }
                     .disabled(model.localBusy)
             }
