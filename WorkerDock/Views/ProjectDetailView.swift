@@ -112,9 +112,9 @@ struct ProjectDetailView: View {
     @ViewBuilder
     private func controls(_ project: Project, _ rt: ProjectRuntime) -> some View {
         HStack(spacing: Space.s) {
-            if rt.status == .running, let url = rt.url {
+            if rt.status == .running, let url = model.browserURL(project.id) {
                 Button { model.openInBrowser(project.id) } label: {
-                    Label { Text(url.host.map { "\($0):\(url.port ?? 80)" } ?? url.absoluteString) }
+                    Label { Text(url.host.map { h in url.port.map { "\(h):\($0)" } ?? h } ?? url.absoluteString) }
                         icon: { Icon("arrow-up-right", size: IconSize.sm) }
                 }
                 .buttonStyle(.dockSecondary)

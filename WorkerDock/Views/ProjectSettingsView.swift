@@ -6,6 +6,8 @@ struct ProjectSettingsView: View {
     let project: Project
     @State private var customCommand = ""
     @State private var portText = ""
+    @State private var addressText = ""
+    @State private var addressResult: AppModel.AddressResult?
 
     var body: some View {
         let mode = model.effectiveMode(project)
@@ -56,6 +58,33 @@ struct ProjectSettingsView: View {
                         }
                     }
                 }
+
+                if model.settings.localDomains {
+                    SectionTitle(title: "Address").padding(.top, Space.l)
+                    Card(padding: 0) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            SettingRow(title: "Local address", help: "https://\(addressPreview).\(model.localTLD)") {
+                                HStack(spacing: Space.s) {
+                                    TextField(model.addressNames()[project.id] ?? "", text: $addressText)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.dMono)
+                                        .frame(width: 200)
+                                        .onSubmit(saveAddress)
+                                        .onChange(of: addressText) { _, _ in addressResult = nil }
+                                    Button("Save", action: saveAddress)
+                                        .buttonStyle(.dockPrimary)
+                                        .disabled(!addressChanged)
+                                }
+                            }
+                            if let line = addressLine {
+                                Label(line.text, systemImage: line.icon)
+                                    .font(.dCaption)
+                                    .foregroundStyle(line.color)
+                                    .padding(.horizontal, Space.m).padding(.bottom, Space.m)
+                            }
+                        }
+                    }
+                }
             }
             .padding(Space.xl)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,8 +93,40 @@ struct ProjectSettingsView: View {
         .onAppear {
             customCommand = project.customCommand ?? ""
             portText = project.port.map(String.init) ?? ""
+            addressText = project.address ?? ""
         }
         .onDisappear { commitPort() }
+    }
+
+    private var addressChanged: Bool {
+        let typed = addressText.trimmingCharacters(in: .whitespaces)
+        return (typed.isEmpty ? "" : AppModel.slug(typed)) != (project.address ?? "")
+    }
+
+    private func saveAddress() {
+        guard addressChanged else { return }
+        let result = model.setAddress(project.id, addressText)
+        addressResult = result
+        if case .saved = result { addressText = model.project(project.id)?.address ?? "" }
+    }
+
+    /// Success, a conflict, or why the automatic name differs from the project's own.
+    private var addressLine: (text: String, icon: String, color: Color)? {
+        switch addressResult {
+        case .saved(let url):
+            return ("Saved. This project now opens at \(url).", "checkmark.circle.fill", Brand.success)
+        case .taken(let host, let owner, let fix):
+            return ("\(host) is already used by \(owner), so it wasn't saved. \(fix)", "exclamationmark.triangle.fill", Brand.danger)
+        case nil:
+            return model.addressNote(project.id).map { ($0, "info.circle", Brand.muted) }
+        }
+    }
+
+    private var addressPreview: String {
+        // What the project uses now, until a different name is typed.
+        if !addressChanged { return model.addressNames()[project.id] ?? "" }
+        let typed = addressText.trimmingCharacters(in: .whitespaces)
+        return typed.isEmpty ? AppModel.slug(model.displayName(project)) : AppModel.slug(typed)
     }
 
     private func commitPort() {

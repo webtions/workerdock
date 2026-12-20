@@ -109,6 +109,21 @@ final class AppModel {
                 updateWatcher()
                 // Folders change while the app is closed; scan once so the list is current without a manual rescan.
                 if !roots.isEmpty { rescan() }
+                refreshLocalDomains()
+                // Keep local addresses pointed at each project's current port.
+                Task { [weak self] in
+                    var tick = 0
+                    while let self {
+                        self.syncLocalRoutes()
+                        // Names freed in Herd, Valet, Local or /etc/hosts are picked up within a few seconds.
+                        if tick % 5 == 0 { self.recheckTakenNames() }
+                        tick += 1
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    }
+                }
+                NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.recheckTakenNames() }
+                }
             }
             // Debug hook: lets scripts exercise "Add Root Folder" without the file picker.
             let env = ProcessInfo.processInfo.environment
@@ -193,6 +208,17 @@ final class AppModel {
 
     func info(_ id: String) -> ProjectInfo? { infos[id] }
 
+    // Local addresses (see AppModel+LocalDomains.swift).
+    let localProxy = LocalProxy()
+    var localStatus = LocalDomainSetup.Status()
+    var localError: String?
+    var localBusy = false
+    var issuedHosts: [String] = []
+    /// Host names other apps or the user already use (see TakenNames).
+    var takenHosts: [String: TakenNames.Owner] = [:]
+    /// addressNames() is read every second and on every redraw; it is rebuilt only when its inputs change.
+    @ObservationIgnored var addressCache: (key: String, names: [String: String], titles: [String: String])?
+
     /// Repos starred as a whole (see `isFavorite(_:)`).
     private(set) var favoriteRepos: Set<String> = []
 
@@ -243,6 +269,8 @@ final class AppModel {
     }
 
     // MARK: - Registry
+
+    func setProjectAddress(_ id: String, _ address: String?) { update(id) { $0.address = address } }
 
     private func saveRegistry() {
         guard !isDemo else { return }
@@ -398,6 +426,7 @@ final class AppModel {
         infos = newInfos.filter { keep.contains($0.key) }
         projects = newProjects      // one mutation, so the sidebar updates once
         saveRegistry()
+        refreshLocalDomains()
         selectFirstIfNeeded()
     }
 
@@ -535,6 +564,10 @@ final class AppModel {
         guard !isDemo else { return }
         Persistence.save(settings, file: "settings.json")
         if old.watchRoots != settings.watchRoots { updateWatcher() }
+        if old.localDomains != settings.localDomains || old.localTLD != settings.localTLD {
+            issuedHosts = []
+            refreshLocalDomains()
+        }
     }
 
     func reloadShellEnvironment() {
@@ -850,13 +883,13 @@ final class AppModel {
     // MARK: - Actions
 
     func openInBrowser(_ id: String) {
-        if let url = runtime(id).url { NSWorkspace.shared.open(url) }
+        if let url = browserURL(id) { NSWorkspace.shared.open(url) }
     }
 
     func quickLinks(_ id: String) -> [ProjectLink] { ProjectLink.links(for: infos[id]) }
 
     func open(_ link: ProjectLink, for id: String) {
-        guard let base = runtime(id).url, let url = link.url(base: base) else { return }
+        guard let base = browserURL(id), let url = link.url(base: base) else { return }
         NSWorkspace.shared.open(url)
     }
 

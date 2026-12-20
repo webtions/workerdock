@@ -138,6 +138,8 @@ struct Project: Codable, Identifiable, Hashable {
     var customCommand: String?
     /// For a cf config holding several Workers: the `--mode` that picks this one (nil is the default).
     var mode: String?
+    /// The name in this project's local address (dash → https://dash.test). nil uses the project's name.
+    var address: String?
 
     /// The folder path; Workers picked by a mode add `#mode` so each one keeps its own settings.
     var id: String { mode.map { "\(path)#\($0)" } ?? path }
@@ -345,6 +347,10 @@ struct AppSettings: Codable, Equatable {
     var editorCommand = ""   // optional shell command that overrides editorApp
     var nodePath = ""
     var watchRoots = false
+    /// Clean addresses such as https://dash.test, served by WorkerDock's local proxy.
+    var localDomains = false
+    /// "test" or "localhost".
+    var localTLD = "test"
 
     init() {}
     init(from decoder: Decoder) throws {
@@ -358,6 +364,8 @@ struct AppSettings: Codable, Equatable {
         editorCommand = legacy == "code" ? "" : legacy
         nodePath = try c.decodeIfPresent(String.self, forKey: .nodePath) ?? ""
         watchRoots = try c.decodeIfPresent(Bool.self, forKey: .watchRoots) ?? false
+        localDomains = try c.decodeIfPresent(Bool.self, forKey: .localDomains) ?? false
+        localTLD = try c.decodeIfPresent(String.self, forKey: .localTLD) ?? "test"
     }
 }
 
