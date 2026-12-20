@@ -114,6 +114,7 @@ struct OverviewView: View {
         if let d = info?.compatibilityDate { rows.append(("Compatibility date", d, false)) }
         if let out = info?.pagesOutputDir { rows.append(("Pages output", out, true)) }
         if let command = model.runCommandSummary(project) { rows.append(("Start command", command, true)) }
+        if let local = model.localURL(project.id) { rows.append(("Local address", local.absoluteString, true)) }
         if info?.configKind == .ts {
             rows.append(("cf CLI", info?.cfVersion ?? "not installed", false))
         } else {

@@ -42,6 +42,10 @@ struct SettingsView: View {
                 Toggle("Watch folders for new projects (FSEvents)", isOn: $model.settings.watchRoots)
             }
 
+            Section("Local addresses") {
+                LocalAddressRows()
+            }
+
             Section("Access") {
                 FolderAccessRows()
             }
@@ -217,6 +221,57 @@ struct UpdateRows: View {
             Text("Version \(AppInfo.version)").font(.caption).foregroundStyle(.secondary)
             Spacer()
             Button("Check now") { AppUpdater.shared.checkForUpdates() }
+        }
+    }
+}
+
+/// Clean addresses (https://dash.test). Setup needs the password once; after that it's a switch.
+struct LocalAddressRows: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        let st = model.localStatus
+        let tld = model.localTLD
+        let installed = st.caTrusted
+        let example = "https://\(model.visibleProjects.first.map { AppModel.slug(model.displayName($0)) } ?? "my-app").\(tld)"
+
+        Picker("Address ending", selection: $model.settings.localTLD) {
+            Text(".test").tag("test")
+            Text(".localhost").tag("localhost")
+        }
+        .pickerStyle(.segmented)
+
+        if installed {
+            Toggle("Open projects at clean addresses", isOn: $model.settings.localDomains)
+        }
+        Text(installed
+             ? "Running projects open at \(example) instead of localhost and a port."
+             : "Open running projects at \(example) instead of localhost and a port. Setup asks for your password once, to trust \(AppInfo.name)'s local certificate and let it answer on ports 443 and 80.")
+            .font(.caption).foregroundStyle(.secondary)
+
+        if tld == "test" && st.resolverTaken {
+            Label("Another app (often Herd or Valet) already handles .test addresses on this Mac. Choose .localhost, or turn off .test in that app.",
+                  systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+        }
+        if let owner = st.port443Owner {
+            Label("Port 443 is in use by \(owner), so addresses include :\(String(LocalProxy.httpsPort)).",
+                  systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+        }
+        if let error = model.localError {
+            Label(error, systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red)
+        }
+
+        HStack {
+            if !installed || (tld == "test" && !st.resolverOurs && !st.resolverTaken) || (!st.portsInstalled && st.port443Owner == nil) {
+                Button(installed ? "Finish Setup…" : "Set Up…") { model.setUpLocalDomains() }
+                    .disabled(model.localBusy)
+            }
+            if installed {
+                Button("Remove Setup…", role: .destructive) { model.removeLocalDomains() }
+                    .disabled(model.localBusy)
+            }
+            if model.localBusy { ProgressView().controlSize(.small) }
         }
     }
 }

@@ -6,6 +6,7 @@ struct ProjectSettingsView: View {
     let project: Project
     @State private var customCommand = ""
     @State private var portText = ""
+    @State private var addressText = ""
 
     var body: some View {
         let mode = model.effectiveMode(project)
@@ -56,6 +57,19 @@ struct ProjectSettingsView: View {
                         }
                     }
                 }
+
+                if model.settings.localDomains {
+                    SectionTitle(title: "Address").padding(.top, Space.l)
+                    Card(padding: 0) {
+                        SettingRow(title: "Local address", help: "https://\(addressPreview).\(model.localTLD)") {
+                            TextField(model.addressNames()[project.id] ?? "", text: $addressText)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.dMono)
+                                .frame(width: 260)
+                                .onSubmit { model.setAddress(project.id, addressText) }
+                        }
+                    }
+                }
             }
             .padding(Space.xl)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,8 +78,17 @@ struct ProjectSettingsView: View {
         .onAppear {
             customCommand = project.customCommand ?? ""
             portText = project.port.map(String.init) ?? ""
+            addressText = project.address ?? ""
         }
-        .onDisappear { commitPort() }
+        .onDisappear {
+            commitPort()
+            if (project.address ?? "") != addressText { model.setAddress(project.id, addressText) }
+        }
+    }
+
+    private var addressPreview: String {
+        let typed = addressText.trimmingCharacters(in: .whitespaces)
+        return typed.isEmpty ? (model.addressNames()[project.id] ?? "") : AppModel.slug(typed)
     }
 
     private func commitPort() {

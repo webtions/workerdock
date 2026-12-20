@@ -109,6 +109,14 @@ final class AppModel {
                 updateWatcher()
                 // Folders change while the app is closed; scan once so the list is current without a manual rescan.
                 if !roots.isEmpty { rescan() }
+                refreshLocalDomains()
+                // Keep local addresses pointed at each project's current port.
+                Task { [weak self] in
+                    while let self {
+                        self.syncLocalRoutes()
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    }
+                }
             }
             // Debug hook: lets scripts exercise "Add Root Folder" without the file picker.
             let env = ProcessInfo.processInfo.environment
@@ -193,6 +201,14 @@ final class AppModel {
 
     func info(_ id: String) -> ProjectInfo? { infos[id] }
 
+    // Local addresses (see AppModel+LocalDomains.swift).
+    let localProxy = LocalProxy()
+    let localDNS = LocalDNS()
+    var localStatus = LocalDomainSetup.Status()
+    var localError: String?
+    var localBusy = false
+    var issuedHosts: [String] = []
+
     /// Repos starred as a whole (see `isFavorite(_:)`).
     private(set) var favoriteRepos: Set<String> = []
 
@@ -243,6 +259,8 @@ final class AppModel {
     }
 
     // MARK: - Registry
+
+    func setProjectAddress(_ id: String, _ address: String?) { update(id) { $0.address = address } }
 
     private func saveRegistry() {
         guard !isDemo else { return }
@@ -398,6 +416,7 @@ final class AppModel {
         infos = newInfos.filter { keep.contains($0.key) }
         projects = newProjects      // one mutation, so the sidebar updates once
         saveRegistry()
+        refreshLocalDomains()
         selectFirstIfNeeded()
     }
 
@@ -535,6 +554,10 @@ final class AppModel {
         guard !isDemo else { return }
         Persistence.save(settings, file: "settings.json")
         if old.watchRoots != settings.watchRoots { updateWatcher() }
+        if old.localDomains != settings.localDomains || old.localTLD != settings.localTLD {
+            issuedHosts = []
+            refreshLocalDomains()
+        }
     }
 
     func reloadShellEnvironment() {
@@ -850,13 +873,13 @@ final class AppModel {
     // MARK: - Actions
 
     func openInBrowser(_ id: String) {
-        if let url = runtime(id).url { NSWorkspace.shared.open(url) }
+        if let url = browserURL(id) { NSWorkspace.shared.open(url) }
     }
 
     func quickLinks(_ id: String) -> [ProjectLink] { ProjectLink.links(for: infos[id]) }
 
     func open(_ link: ProjectLink, for id: String) {
-        guard let base = runtime(id).url, let url = link.url(base: base) else { return }
+        guard let base = browserURL(id), let url = link.url(base: base) else { return }
         NSWorkspace.shared.open(url)
     }
 
