@@ -101,7 +101,6 @@ enum LocalDomainSetup {
 
     /// Removes everything `install` added, with one password prompt.
     static func uninstall() throws {
-        untrustCA()
         let fm = FileManager.default
         guard fm.fileExists(atPath: daemonPath(hostsLabel)) || fm.fileExists(atPath: daemonPath(httpsLabel)) else { return }
         var lines: [String] = []
@@ -173,9 +172,11 @@ enum LocalDomainSetup {
         guard status == errSecSuccess else { throw failure(status) }
     }
 
-    static func untrustCA() {
+    /// Removes the trust and the certificate from the login keychain. Call on the main thread: macOS asks first.
+    static func untrustCA() throws {
         guard let cert = try? caCertificate() else { return }
-        SecTrustSettingsRemoveTrustSettings(cert, .user)
+        let status = SecTrustSettingsRemoveTrustSettings(cert, .user)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw failure(status) }
         SecItemDelete([kSecClass as String: kSecClassCertificate, kSecValueRef as String: cert] as CFDictionary)
     }
 
