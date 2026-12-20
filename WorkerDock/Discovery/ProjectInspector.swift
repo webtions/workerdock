@@ -18,6 +18,7 @@ enum ProjectInspector {
             info.pagesOutputDir = parsed.pagesOutputDir
             info.bindings = parsed.bindings
             info.varNames = parsed.varNames
+            info.devPort = parsed.devPort
         } catch {
             info.parseError = "Couldn't parse \(project.configFile): \(error.localizedDescription)"
         }
@@ -28,6 +29,10 @@ enum ProjectInspector {
         info.wranglerVersion = installedVersion(of: "wrangler", from: dir)
         info.vitePluginVersion = installedVersion(of: "@cloudflare/vite-plugin", from: dir)
         info.cfVersion = installedVersion(of: "cf", from: dir)
+        if info.configKind == .ts, info.devPort == nil,
+           let text = try? String(contentsOfFile: (dir as NSString).appendingPathComponent("wrangler.config.ts"), encoding: .utf8) {
+            info.devPort = ConfigParser.devPort(inTS: text)
+        }
         info.depsInstalled = info.configKind == .ts ? info.cfVersion != nil : info.wranglerVersion != nil
         let scriptDir = info.scriptRoot ?? dir
         info.hasDevScript = hasDevScript(dir: scriptDir)

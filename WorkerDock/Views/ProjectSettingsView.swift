@@ -41,11 +41,17 @@ struct ProjectSettingsView: View {
 
                         if mode == .wrangler || mode == .pages || mode == .cf {
                             Divider().overlay(Brand.borderSoft).padding(.horizontal, Space.m)
-                            SettingRow(title: "Port", help: "Allocated from 8787 upward when empty or busy.") {
-                                TextField("auto", text: $portText)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 110)
-                                    .onSubmit { commitPort() }
+                            if let own = model.info(project.id)?.devPort {
+                                SettingRow(title: "Port", help: "Set in the project's own config, so \(AppInfo.name) uses it as is.") {
+                                    Text(String(own)).font(.dMono).foregroundStyle(Brand.muted)
+                                }
+                            } else {
+                                SettingRow(title: "Port", help: "Allocated from 8787 upward when empty or busy.") {
+                                    TextField("auto", text: $portText)
+                                        .textFieldStyle(.roundedBorder)
+                                        .frame(width: 110)
+                                        .onSubmit { commitPort() }
+                                }
                             }
                         }
                     }

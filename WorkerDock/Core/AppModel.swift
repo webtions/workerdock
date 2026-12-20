@@ -497,16 +497,22 @@ final class AppModel {
             if mode == .cf {
                 // `cf dev` forwards `--port` to the dev server it picks (Vite or Wrangler). No inspector-port option.
                 let others = Set(projects.filter { $0.id != id }.flatMap { [$0.port, $0.inspectorPort].compactMap { $0 } })
-                var port = forcedPort ?? p.port ?? 0
-                if port == 0 || !PortAllocator.isFree(port) || (forcedPort == nil && others.contains(port)) {
-                    port = PortAllocator.allocate(start: 8787, avoiding: others)
+                if forcedPort == nil, let own = info.devPort {
+                    // The project sets its own port (often for a local domain proxy). Keep it, don't override.
+                    update(id) { $0.port = own; $0.inspectorPort = nil }
+                    command = "\(info.packageManager.execCf) dev"
+                } else {
+                    var port = forcedPort ?? p.port ?? 0
+                    if port == 0 || !PortAllocator.isFree(port) || (forcedPort == nil && others.contains(port)) {
+                        port = PortAllocator.allocate(start: 8787, avoiding: others)
+                    }
+                    update(id) { $0.port = port; $0.inspectorPort = nil }
+                    command = "\(info.packageManager.execCf) dev --port \(port)"
                 }
-                update(id) { $0.port = port; $0.inspectorPort = nil }
-                command = "\(info.packageManager.execCf) dev --port \(port)"
             } else if mode == .wrangler || mode == .pages {
                 let others = Set(projects.filter { $0.id != id }.flatMap { [$0.port, $0.inspectorPort].compactMap { $0 } })
-                var port = forcedPort ?? p.port ?? 0
-                if port == 0 || !PortAllocator.isFree(port) || (forcedPort == nil && others.contains(port)) {
+                var port = forcedPort ?? info.devPort ?? p.port ?? 0
+                if port == 0 || (forcedPort == nil && info.devPort == nil && (!PortAllocator.isFree(port) || others.contains(port))) {
                     port = PortAllocator.allocate(start: 8787, avoiding: others)
                 }
                 var ip = p.inspectorPort ?? 0

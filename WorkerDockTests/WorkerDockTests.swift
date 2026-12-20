@@ -262,6 +262,48 @@ final class DiscoveryTests: XCTestCase {
         XCTAssertEqual(PackageManager.pnpm.execCf, "pnpm exec cf")
     }
 
+    func testCfConfigWithSeveralWorkersKeepsTheDefaultNameAndPort() throws {
+        let dir = root.appendingPathComponent("multi")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try """
+        const DB = bindings.d1({ name: "analytics", id: "x" });
+        const dash = { worker: { name: "dash", entrypoint: "src/worker.js", env: { DEBUG: bindings.text("false"), DB } } };
+        const cron = { worker: { name: "dash-cron", env: { DEBUG: bindings.text("false"), DB } } };
+        export default defineConfig(({ mode }) => mode === undefined ? dash : cron);
+        """.write(to: dir.appendingPathComponent("cloudflare.config.ts"), atomically: true, encoding: .utf8)
+        try "export default defineWranglerConfig(() => ({ dev: { ip: \"127.0.0.1\", port: 8787 } }));"
+            .write(to: dir.appendingPathComponent("wrangler.config.ts"), atomically: true, encoding: .utf8)
+        let info = ProjectInspector.inspect(Project(path: dir.path, configFile: "cloudflare.config.ts", name: "multi"))
+        XCTAssertEqual(info.workerName, "dash")
+        XCTAssertEqual(info.bindings.map(\.name), ["DB"])
+        XCTAssertEqual(info.varNames, ["DEBUG"])
+        XCTAssertEqual(info.devPort, 8787)
+    }
+
+    func testWorktreeCopiesAreSkippedAndRepoIsFound() throws {
+        let fm = FileManager.default
+        let repo = root.appendingPathComponent("repo")
+        try fm.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        for app in ["apps/api", "apps/web"] {
+            try fm.createDirectory(at: repo.appendingPathComponent(app), withIntermediateDirectories: true)
+            try "{}".write(to: repo.appendingPathComponent("\(app)/wrangler.jsonc"), atomically: true, encoding: .utf8)
+        }
+        let copy = root.appendingPathComponent("old/copy")
+        try fm.createDirectory(at: copy.appendingPathComponent("apps/api"), withIntermediateDirectories: true)
+        try "gitdir: /x/repo/.git/worktrees/copy\n".write(to: copy.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+        try "{}".write(to: copy.appendingPathComponent("apps/api/wrangler.jsonc"), atomically: true, encoding: .utf8)
+        let agent = repo.appendingPathComponent(".claude/worktrees/a1/apps/api")
+        try fm.createDirectory(at: agent, withIntermediateDirectories: true)
+        try "{}".write(to: agent.appendingPathComponent("wrangler.jsonc"), atomically: true, encoding: .utf8)
+
+        let dirs = ProjectScanner.scan(root: root.path).map(\.dir)
+        XCTAssertTrue(dirs.contains { $0.hasSuffix("/repo/apps/api") })
+        XCTAssertTrue(dirs.contains { $0.hasSuffix("/repo/apps/web") })
+        XCTAssertFalse(dirs.contains { $0.contains("/old/copy") })
+        XCTAssertFalse(dirs.contains { $0.contains("/.claude/") })
+        XCTAssertEqual(ProjectScanner.repoRoot(of: repo.appendingPathComponent("apps/web").path), (repo.path as NSString).standardizingPath)
+    }
+
     func testAstroPagesProjectRunsItsOwnDevScript() throws {
         let fm = FileManager.default
         let dir = root.appendingPathComponent("astro-pages")

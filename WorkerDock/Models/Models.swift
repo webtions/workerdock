@@ -204,6 +204,8 @@ struct ProjectInfo {
     var vitePluginVersion: String?
     /// Version of the `cf` package, for projects with a `cloudflare.config.ts`.
     var cfVersion: String?
+    /// Port set in the project's own config. When set, WorkerDock starts the project on it.
+    var devPort: Int?
     var packageManager: PackageManager = .npm
     var detectedMode: RunModeKind = .wrangler
     var hasDevScript = false
