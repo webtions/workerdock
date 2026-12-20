@@ -50,11 +50,11 @@ final class TakenNamesTests: XCTestCase {
         defer { try? fm.removeItem(at: home) }
 
         let taken = TakenNames.scan(tld: "test", home: home, hostsFile: hosts.path)
-        XCTAssertEqual(taken["linked-site.test"], "Herd")
-        XCTAssertEqual(taken["parked-site.test"], "Herd")
-        XCTAssertEqual(taken["proxied.test"], "Herd")
-        XCTAssertEqual(taken["wp-site.test"], "Local")
-        XCTAssertEqual(taken["manual.test"], "/etc/hosts")
+        XCTAssertEqual(taken["linked-site.test"], TakenNames.herd)
+        XCTAssertEqual(taken["parked-site.test"], TakenNames.herd)
+        XCTAssertEqual(taken["proxied.test"], TakenNames.herd)
+        XCTAssertEqual(taken["wp-site.test"], TakenNames.localSite)
+        XCTAssertEqual(taken["manual.test"], TakenNames.hostsLine)
         XCTAssertNil(taken["ours.test"])
         XCTAssertNil(taken["localhost"])
         XCTAssertTrue(TakenNames.scan(tld: "localhost", home: home, hostsFile: hosts.path).isEmpty)

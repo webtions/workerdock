@@ -112,10 +112,17 @@ final class AppModel {
                 refreshLocalDomains()
                 // Keep local addresses pointed at each project's current port.
                 Task { [weak self] in
+                    var tick = 0
                     while let self {
                         self.syncLocalRoutes()
+                        // Names freed in Herd, Valet, Local or /etc/hosts are picked up within a few seconds.
+                        if tick % 5 == 0 { self.recheckTakenNames() }
+                        tick += 1
                         try? await Task.sleep(nanoseconds: 1_000_000_000)
                     }
+                }
+                NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.recheckTakenNames() }
                 }
             }
             // Debug hook: lets scripts exercise "Add Root Folder" without the file picker.
@@ -208,7 +215,7 @@ final class AppModel {
     var localBusy = false
     var issuedHosts: [String] = []
     /// Host names other apps or the user already use (see TakenNames).
-    var takenHosts: [String: String] = [:]
+    var takenHosts: [String: TakenNames.Owner] = [:]
 
     /// Repos starred as a whole (see `isFavorite(_:)`).
     private(set) var favoriteRepos: Set<String> = []

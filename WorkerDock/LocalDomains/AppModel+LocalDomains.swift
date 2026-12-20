@@ -58,7 +58,7 @@ extension AppModel {
 
     enum AddressResult: Equatable {
         case saved(String)
-        case taken(host: String, by: String)
+        case taken(host: String, by: String, fix: String)
     }
 
     /// The project's preferred name: set by hand, or from its own name.
@@ -70,8 +70,11 @@ extension AppModel {
         let wanted = preferredAddress(p)
         guard wanted != actual else { return nil }
         let host = "\(wanted).\(localTLD)"
-        let owner = takenHosts[host] ?? visibleProjects.first { $0.id != id && addressNames()[$0.id] == wanted }.map(displayName) ?? "another project"
-        return "\(host) is used by \(owner), so this project uses \(actual).\(localTLD)."
+        if let owner = takenHosts[host] {
+            return "\(host) is used by \(owner.app), so this project uses \(actual).\(localTLD). \(owner.fix)"
+        }
+        let other = visibleProjects.first { $0.id != id && addressNames()[$0.id] == wanted }.map(displayName) ?? "another project"
+        return "\(host) is used by \(other) in \(AppInfo.name), so this project uses \(actual).\(localTLD)."
     }
 
     /// Saves a name typed by the user, unless another app, the hosts file or another project uses it.
@@ -82,10 +85,10 @@ extension AppModel {
         let name = trimmed.isEmpty ? nil : Self.slug(trimmed)
         if let name {
             let host = "\(name).\(localTLD)"
-            if let owner = takenHosts[host] { return .taken(host: host, by: owner) }
+            if let owner = takenHosts[host] { return .taken(host: host, by: owner.app, fix: owner.fix) }
             let names = addressNames()
             if let other = visibleProjects.first(where: { $0.id != id && names[$0.id] == name }) {
-                return .taken(host: host, by: displayName(other))
+                return .taken(host: host, by: "\(displayName(other)) in \(AppInfo.name)", fix: "Pick another name.")
             }
         }
         setProjectAddress(id, name)
@@ -122,6 +125,13 @@ extension AppModel {
                 await MainActor.run { self?.localError = error.localizedDescription; self?.issuedHosts = [] }
             }
         }
+    }
+
+    /// Picks up names freed or taken in Herd, Valet, Local or /etc/hosts since the last look.
+    func recheckTakenNames() {
+        guard settings.localDomains, localStatus.ready else { return }
+        let fresh = TakenNames.scan(tld: localTLD)
+        if fresh != takenHosts { refreshLocalDomains() }
     }
 
     /// Points each address at its project's current port. Cheap; called whenever runtimes change.

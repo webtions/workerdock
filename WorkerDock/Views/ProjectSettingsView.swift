@@ -115,16 +115,18 @@ struct ProjectSettingsView: View {
         switch addressResult {
         case .saved(let url):
             return ("Saved. This project now opens at \(url).", "checkmark.circle.fill", Brand.success)
-        case .taken(let host, let owner):
-            return ("\(host) is already used by \(owner). Pick another name.", "exclamationmark.triangle.fill", Brand.danger)
+        case .taken(let host, let owner, let fix):
+            return ("\(host) is already used by \(owner), so it wasn't saved. \(fix)", "exclamationmark.triangle.fill", Brand.danger)
         case nil:
             return model.addressNote(project.id).map { ($0, "info.circle", Brand.muted) }
         }
     }
 
     private var addressPreview: String {
+        // What the project uses now, until a different name is typed.
+        if !addressChanged { return model.addressNames()[project.id] ?? "" }
         let typed = addressText.trimmingCharacters(in: .whitespaces)
-        return typed.isEmpty ? (model.addressNames()[project.id] ?? "") : AppModel.slug(typed)
+        return typed.isEmpty ? AppModel.slug(model.displayName(project)) : AppModel.slug(typed)
     }
 
     private func commitPort() {
