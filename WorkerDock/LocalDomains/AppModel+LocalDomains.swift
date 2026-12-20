@@ -17,21 +17,49 @@ extension AppModel {
     }
 
     /// Every visible project's address name, unique: a second "api" becomes "api-2".
-    func addressNames() -> [String: String] {
+    func addressNames() -> [String: String] { addressTable().names }
+
+    /// Names and display titles for every visible project, rebuilt only when projects, names or taken
+    /// names change. displayName(_:) scans every project, so calling it per project here would be
+    /// quadratic, and this runs every second.
+    private func addressTable() -> (names: [String: String], titles: [String: String]) {
+        let visible = visibleProjects
+        var key = localTLD + "|" + takenHosts.keys.sorted().joined(separator: ",")
+        for p in visible { key += "|\(p.id)>\(p.name)>\(p.address ?? "")>\(infos[p.id]?.repoRoot ?? "")" }
+        for p in projects where p.hidden { key += "|h:\(p.name)" }
+        if let cache = addressCache, cache.key == key { return (cache.names, cache.titles) }
+
+        // The same rules as displayName(_:), worked out once for all projects.
+        var perRepo: [String: Int] = [:]
+        for p in visible { if let r = infos[p.id]?.repoRoot { perRepo[r, default: 0] += 1 } }
+        var perName: [String: Int] = [:]
+        for p in projects { perName[p.name, default: 0] += 1 }
+        var titles: [String: String] = [:]
+        for p in visible {
+            if let repo = infos[p.id]?.repoRoot, repo != p.path, perRepo[repo] == 1 {
+                titles[p.id] = (repo as NSString).lastPathComponent
+            } else if perName[p.name, default: 0] > 1 {
+                titles[p.id] = "\(p.name)  (\(p.path.split(separator: "/").suffix(2).joined(separator: "/")))"
+            } else {
+                titles[p.id] = p.name
+            }
+        }
+
         var names: [String: String] = [:]
         let suffix = "." + localTLD
         // Names Herd, Valet, Local or /etc/hosts already use are never taken over.
         var used = Set(takenHosts.keys.compactMap { $0.hasSuffix(suffix) ? String($0.dropLast(suffix.count)) : nil })
         // Projects with a name set by hand keep it; the rest are numbered around them.
-        let ordered = visibleProjects.sorted { ($0.address != nil ? 0 : 1, $0.path) < ($1.address != nil ? 0 : 1, $1.path) }
+        let ordered = visible.sorted { ($0.address != nil ? 0 : 1, $0.path) < ($1.address != nil ? 0 : 1, $1.path) }
         for p in ordered {
-            let base = Self.slug(p.address ?? displayName(p))
+            let base = Self.slug(p.address ?? titles[p.id] ?? p.name)
             var name = base, n = 2
             while used.contains(name) { name = "\(base)-\(n)"; n += 1 }
             used.insert(name)
             names[p.id] = name
         }
-        return names
+        addressCache = (key, names, titles)
+        return (names, titles)
     }
 
     var localTLD: String { settings.localTLD == "localhost" ? "localhost" : "test" }
@@ -62,18 +90,19 @@ extension AppModel {
     }
 
     /// The project's preferred name: set by hand, or from its own name.
-    func preferredAddress(_ p: Project) -> String { Self.slug(p.address ?? displayName(p)) }
+    func preferredAddress(_ p: Project) -> String { Self.slug(p.address ?? addressTable().titles[p.id] ?? displayName(p)) }
 
     /// Why a project isn't at its preferred address, e.g. "trigv-html.test is used by Herd".
     func addressNote(_ id: String) -> String? {
-        guard let p = project(id), let actual = addressNames()[id] else { return nil }
+        let names = addressNames()
+        guard let p = project(id), let actual = names[id] else { return nil }
         let wanted = preferredAddress(p)
         guard wanted != actual else { return nil }
         let host = "\(wanted).\(localTLD)"
         if let owner = takenHosts[host] {
             return "\(host) is used by \(owner.app), so this project uses \(actual).\(localTLD). \(owner.fix)"
         }
-        let other = visibleProjects.first { $0.id != id && addressNames()[$0.id] == wanted }.map(displayName) ?? "another project"
+        let other = visibleProjects.first { $0.id != id && names[$0.id] == wanted }.map(displayName) ?? "another project"
         return "\(host) is used by \(other) in \(AppInfo.name), so this project uses \(actual).\(localTLD)."
     }
 
@@ -111,18 +140,22 @@ extension AppModel {
         let hosts = names.values.map { "\($0).\(tld)" }.sorted()
         LocalDomainSetup.writeHostsList(hosts)
         syncLocalRoutes(names: names)
-        guard hosts != issuedHosts || !localProxy.isRunning else { return }
+        guard !hosts.isEmpty else { localProxy.stop(); issuedHosts = []; return }
+        // issuedHosts is set before the certificate exists, so a second refresh doesn't start a second issue.
+        guard hosts != issuedHosts else { return }
         issuedHosts = hosts
         Task.detached(priority: .utility) { [weak self] in
-            do {
-                let identity = try LocalCertificates.identity(for: hosts)
-                await MainActor.run {
-                    guard let self else { return }
-                    do { try self.localProxy.start(identity: identity); self.localError = nil }
-                    catch { self.localError = "Couldn't start the local proxy: \(error.localizedDescription)" }
+            // One issue at a time: they share files. A result is used only if no newer names were asked for since.
+            let result = Result { try LocalCertificates.issueSerially(for: hosts) }
+            await MainActor.run {
+                guard let self, self.issuedHosts == hosts else { return }
+                do {
+                    try self.localProxy.start(identity: result.get())
+                    self.localError = nil
+                } catch {
+                    self.localError = "Couldn't start local addresses: \(error.localizedDescription)"
+                    self.issuedHosts = []
                 }
-            } catch {
-                await MainActor.run { self?.localError = error.localizedDescription; self?.issuedHosts = [] }
             }
         }
     }
@@ -137,13 +170,14 @@ extension AppModel {
     /// Points each address at its project's current port. Cheap; called whenever runtimes change.
     func syncLocalRoutes(names: [String: String]? = nil) {
         guard settings.localDomains else { return }
-        let names = names ?? addressNames()
+        let table = addressTable()
+        let names = names ?? table.names
         var routes: [String: LocalRoute] = [:]
-        for p in visibleProjects {
+        for p in projects {
             guard let name = names[p.id] else { continue }
             let rt = runtime(p.id)
             let port = rt.status == .running ? (rt.url?.port ?? p.port) : nil
-            routes[name] = LocalRoute(port: port, title: displayName(p))
+            routes[name] = LocalRoute(port: port, title: table.titles[p.id] ?? p.name)
         }
         localProxy.update(routes: routes, tld: localTLD)
     }
@@ -181,6 +215,16 @@ extension AppModel {
     /// Removes the setup (password prompt) and turns addresses off.
     func removeLocalDomains() {
         localBusy = true
+        localError = nil
+        // Like trusting, removing trust shows macOS's own dialog and must run here, on the main thread.
+        do {
+            NSApp.activate(ignoringOtherApps: true)
+            if LocalDomainSetup.caIsTrusted() { try LocalDomainSetup.untrustCA() }
+        } catch is LocalDomainSetup.Cancelled {
+            localBusy = false; return
+        } catch {
+            localBusy = false; localError = error.localizedDescription; return
+        }
         Task.detached(priority: .userInitiated) { [weak self] in
             var message: String?
             do { try LocalDomainSetup.uninstall() }

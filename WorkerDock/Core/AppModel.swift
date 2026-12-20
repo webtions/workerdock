@@ -216,6 +216,8 @@ final class AppModel {
     var issuedHosts: [String] = []
     /// Host names other apps or the user already use (see TakenNames).
     var takenHosts: [String: TakenNames.Owner] = [:]
+    /// addressNames() is read every second and on every redraw; it is rebuilt only when its inputs change.
+    @ObservationIgnored var addressCache: (key: String, names: [String: String], titles: [String: String])?
 
     /// Repos starred as a whole (see `isFavorite(_:)`).
     private(set) var favoriteRepos: Set<String> = []

@@ -60,3 +60,17 @@ final class TakenNamesTests: XCTestCase {
         XCTAssertTrue(TakenNames.scan(tld: "localhost", home: home, hostsFile: hosts.path).isEmpty)
     }
 }
+
+@MainActor final class AddressTableTests: XCTestCase {
+    /// The fast titles used for addresses must match displayName(_:) for every project.
+    func testAddressTitlesMatchDisplayNames() {
+        let m = AppModel()
+        m.settings.localDomains = true
+        let names = m.addressNames()
+        for p in m.visibleProjects {
+            XCTAssertEqual(m.preferredAddress(p), AppModel.slug(p.address ?? m.displayName(p)))
+            XCTAssertNotNil(names[p.id])
+        }
+        XCTAssertEqual(Set(names.values).count, names.count, "address names must be unique")
+    }
+}
