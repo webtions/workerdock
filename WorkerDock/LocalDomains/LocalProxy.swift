@@ -17,6 +17,13 @@ final class LocalProxy: @unchecked Sendable {
     static let httpPort: UInt16 = 47080
 
     private let queue = DispatchQueue(label: "dev.workerdock.proxy")
+    private let tlsPort: UInt16
+    private let plainPort: UInt16
+
+    init(httpsPort: UInt16 = LocalProxy.httpsPort, httpPort: UInt16 = LocalProxy.httpPort) {
+        tlsPort = httpsPort
+        plainPort = httpPort
+    }
     private var https: NWListener?
     private var http: NWListener?
     private let lock = NSLock()
@@ -38,18 +45,36 @@ final class LocalProxy: @unchecked Sendable {
 
     var isRunning: Bool { https != nil }
 
+    /// Starts serving with this certificate. When already running, the https listener is replaced: the old
+    /// one is closed and the new one opens as soon as the port is free (a few milliseconds), so the bind
+    /// never fails with "address in use". The plain-http listener keeps running.
     func start(identity: SecIdentity) throws {
-        stop()
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, sec_identity_create(identity)!)
         // HTTP/1.1 only: each request's Host is read and rewritten here.
         sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, "http/1.1")
         let tlsParams = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
-        https = try listener(tlsParams, port: Self.httpsPort, secure: true)
-        http = try listener(NWParameters.tcp, port: Self.httpPort, secure: false)
+        if http == nil { http = try listener(NWParameters.tcp, port: plainPort, secure: false) }
+        guard let old = https else {
+            https = try listener(tlsParams, port: tlsPort, secure: true)
+            return
+        }
+        // Stands in until the replacement exists, so isRunning stays true.
+        let generation = UUID()
+        pendingSwap = generation
+        old.stateUpdateHandler = { [weak self] state in
+            guard case .cancelled = state, let self else { return }
+            DispatchQueue.main.async {
+                guard self.pendingSwap == generation else { return }
+                self.https = try? self.listener(tlsParams, port: self.tlsPort, secure: true)
+            }
+        }
+        old.cancel()
     }
+    private var pendingSwap: UUID?
 
     func stop() {
+        pendingSwap = nil
         https?.cancel(); https = nil
         http?.cancel(); http = nil
     }
@@ -192,13 +217,17 @@ private final class ProxySession {
         let conn = NWConnection(host: "localhost", port: NWEndpoint.Port(rawValue: UInt16(port))!, using: .tcp)
         upstream = conn
         upstreamPort = port
-        conn.stateUpdateHandler = { [weak self] s in
-            guard let self else { return }
-            if case .failed = s {
-                self.respond(502, Self.page(title: "Couldn't reach the dev server",
-                                            body: "Nothing answered on port \(port). It may still be starting; reload in a moment."))
-                self.close()
-            }
+        conn.stateUpdateHandler = { [weak self, weak conn] s in
+            guard let self, let conn, conn === self.upstream else { return }
+            // A refused connection waits and retries forever; answer the browser instead.
+            var unreachable = false
+            if case .failed = s { unreachable = true }
+            if case .waiting = s { unreachable = true }
+            guard unreachable else { return }
+            self.upstream = nil      // so its cancel doesn't close the session before the page is sent
+            conn.cancel()
+            self.respond(502, Self.page(title: "Couldn't reach the dev server",
+                                        body: "Nothing answered on port \(port). It may still be starting; reload in a moment."))
         }
         conn.start(queue: queue)
         readUpstream(conn)
@@ -206,7 +235,8 @@ private final class ProxySession {
 
     private func readUpstream(_ conn: NWConnection) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, done, error in
-            guard let self else { return }
+            // A connection replaced after a port change must not close the browser's session.
+            guard let self, conn === self.upstream else { return }
             if let data, !data.isEmpty { self.client.send(content: data, completion: .idempotent) }
             if done || error != nil { self.close() } else if !self.closed { self.readUpstream(conn) }
         }
