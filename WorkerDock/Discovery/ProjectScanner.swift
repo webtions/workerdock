@@ -7,7 +7,8 @@ struct DiscoveredConfig: Hashable {
 
 enum ProjectScanner {
     static let configNames = ["cloudflare.config.ts", "wrangler.jsonc", "wrangler.json", "wrangler.toml"]   // priority order
-    static let skipped: Set<String> = ["node_modules", ".wrangler", ".cloudflare", ".git", "dist", ".output", ".next", ".localflare"]
+    static let skipped: Set<String> = ["node_modules", ".wrangler", ".cloudflare", ".git", "dist", ".output", ".next", ".localflare",
+                                       ".worktrees", ".claude", ".cursor"]
     static let maxDepth = 8
 
     /// Recursively finds Cloudflare configs (cf or Wrangler) under `root`. Read-only.
@@ -24,7 +25,7 @@ enum ProjectScanner {
             let name = url.lastPathComponent
             let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             if isDir {
-                if skipped.contains(name) || walker.level > maxDepth { walker.skipDescendants() }
+                if skipped.contains(name) || walker.level > maxDepth || isLinkedWorktree(url.path) { walker.skipDescendants() }
                 continue
             }
             guard let rank = configNames.firstIndex(of: name) else { continue }
@@ -34,6 +35,28 @@ enum ProjectScanner {
         }
         for (dir, file) in bestPerDir { found.append(DiscoveredConfig(dir: dir, file: file)) }
         return found.sorted { $0.dir < $1.dir }
+    }
+
+    /// A `git worktree` copy of another checkout: its `.git` is a file pointing into `<repo>/.git/worktrees/`.
+    /// Scanning it would list every Worker a second time. Submodules (also a `.git` file) are kept.
+    static func isLinkedWorktree(_ dir: String) -> Bool {
+        let gitPath = (dir as NSString).appendingPathComponent(".git")
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: gitPath, isDirectory: &isDir), !isDir.boolValue,
+              let text = try? String(contentsOfFile: gitPath, encoding: .utf8) else { return false }
+        return text.hasPrefix("gitdir:") && text.contains("/worktrees/")
+    }
+
+    /// The git checkout a project folder belongs to (nearest folder with `.git`), or nil when it isn't in one.
+    static func repoRoot(of dir: String, limit: Int = 8) -> String? {
+        var cur = (dir as NSString).standardizingPath
+        for _ in 0..<limit {
+            if FileManager.default.fileExists(atPath: (cur as NSString).appendingPathComponent(".git")) { return cur }
+            let parent = (cur as NSString).deletingLastPathComponent
+            if parent == cur || parent.isEmpty || parent == "/" { break }
+            cur = parent
+        }
+        return nil
     }
 
     /// Looks for a config directly inside a single project folder.
