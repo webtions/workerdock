@@ -400,25 +400,28 @@ struct RepoGroupRow: View {
                     .font(.dCaption).foregroundStyle(Brand.muted).lineLimit(1)
             }
             Spacer(minLength: Space.xs)
+            // Same trailing layout as a project row: star and an action button 2pt apart on hover, the dot otherwise.
             if hover {
                 let starred = model.isFavorite(.group(group))
-                Button { model.setFavorite(group, !starred) } label: {
-                    Icon(starred ? "star-filled" : "star", size: 12)
-                        .foregroundStyle(starred ? Brand.warning : Brand.muted)
+                HStack(spacing: 2) {
+                    Button { model.setFavorite(group, !starred) } label: {
+                        Icon(starred ? "star-filled" : "star", size: 12)
+                            .foregroundStyle(starred ? Brand.warning : Brand.muted)
+                    }
+                    .buttonStyle(DockIconButtonStyle(size: 22))
+                    .help(starred ? "Remove from Favorites" : "Add to Favorites")
+                    Button(action: action) {
+                        Icon("chevron-right", size: 12).rotationEffect(.degrees(open ? 90 : 0))
+                    }
+                    .buttonStyle(DockIconButtonStyle(size: 22))
+                    .help(open ? "Hide Workers" : "Show Workers")
                 }
-                .buttonStyle(DockIconButtonStyle(size: 22))
-                .help(starred ? "Remove from Favorites" : "Add to Favorites")
+                .transition(.opacity)
+            } else {
+                StatusDot(status: status, size: 7)
+                    .frame(width: 22, height: 22)
+                    .transition(.opacity)
             }
-            Group {
-                if hover {
-                    Icon("chevron-right", size: 12)
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                        .foregroundStyle(Brand.muted)
-                } else {
-                    StatusDot(status: status, size: 7)
-                }
-            }
-            .frame(width: 22, height: 22)
         }
         .padding(.horizontal, Space.m).padding(.vertical, 6)
         .contentShape(Rectangle())
