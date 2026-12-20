@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Security
 
 /// The parts of clean addresses that need an administrator: trusting the local CA, sending `.test`
 /// lookups to WorkerDock, and having macOS hand ports 443 and 80 to WorkerDock's proxy.
@@ -16,10 +17,12 @@ enum LocalDomainSetup {
         var resolverOurs = false
         /// Another app's resolver for .test (for example Herd's dnsmasq).
         var resolverTaken = false
+        /// Any .test name already reaches this Mac (WorkerDock's resolver, or Herd/Valet's dnsmasq).
+        var testResolvesLocally = false
         /// The app holding port 443 when it isn't WorkerDock.
         var port443Owner: String?
 
-        func ready(tld: String) -> Bool { caTrusted && portsInstalled && (tld == "localhost" || resolverOurs) }
+        func ready(tld: String) -> Bool { caTrusted && (tld == "localhost" || testResolvesLocally) }
     }
 
     static func status() -> Status {
@@ -31,6 +34,7 @@ enum LocalDomainSetup {
             s.resolverTaken = !s.resolverOurs
         }
         if !s.portsInstalled { s.port443Owner = owner(ofPort: 443) }
+        s.testResolvesLocally = resolvesToLoopback("workerdock-check.test")
         return s
     }
 
@@ -48,10 +52,22 @@ enum LocalDomainSetup {
         return ok == 0 ? "another app" : nil
     }
 
+    static func resolvesToLoopback(_ host: String) -> Bool {
+        var hints = addrinfo(ai_flags: 0, ai_family: AF_INET, ai_socktype: SOCK_STREAM, ai_protocol: 0,
+                             ai_addrlen: 0, ai_canonname: nil, ai_addr: nil, ai_next: nil)
+        var res: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, nil, &hints, &res) == 0, let first = res else { return false }
+        defer { freeaddrinfo(res) }
+        let ip = first.pointee.ai_addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+        return UInt32(bigEndian: ip) >> 24 == 127
+    }
+
     static func caIsTrusted() -> Bool {
-        guard FileManager.default.fileExists(atPath: LocalCertificates.caCert.path) else { return false }
-        let out = run("/usr/bin/security", ["verify-cert", "-c", LocalCertificates.caCert.path, "-p", "ssl", "-L", "-q"], status: true)
-        return out == "0"
+        guard FileManager.default.fileExists(atPath: LocalCertificates.caCert.path),
+              let cert = try? caCertificate() else { return false }
+        var trust: SecTrust?
+        guard SecTrustCreateWithCertificates(cert, SecPolicyCreateBasicX509(), &trust) == errSecSuccess, let trust else { return false }
+        return SecTrustEvaluateWithError(trust, nil)
     }
 
     /// Installs everything with one password prompt. Ports 443/80 are skipped when another app holds them.
@@ -62,8 +78,9 @@ enum LocalDomainSetup {
         try writeDaemon(label: httpsLabel, listen: 443, forwardTo: Int(LocalProxy.httpsPort), to: folder)
         try writeDaemon(label: httpLabel, listen: 80, forwardTo: Int(LocalProxy.httpPort), to: folder)
 
-        var lines = ["set -e",
-                     "security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain \(q(LocalCertificates.caCert.path))"]
+        // macOS only accepts certificate trust approved on screen, so this is its own system dialog;
+        // a root script gets "authorization was denied since no user interaction was possible".
+        var lines = ["set -e"]
         if tld == "test" && !s.resolverTaken {
             lines += ["mkdir -p /etc/resolver",
                       "printf 'nameserver 127.0.0.1\\nport \(LocalDNS.port)\\n' > \(resolverPath)"]
@@ -78,7 +95,38 @@ enum LocalDomainSetup {
                           "launchctl bootstrap system \(daemonPath(label))"]
             }
         }
-        try runAsAdmin(lines.joined(separator: "; "))
+        if lines.count > 1 { try runAsAdmin(lines.joined(separator: "; ")) }
+    }
+
+    /// Adds the CA to the login keychain and trusts it for websites. macOS shows its own password dialog.
+    static func trustCA() throws {
+        let cert = try caCertificate()
+        let add = SecItemAdd([kSecClass as String: kSecClassCertificate, kSecValueRef as String: cert] as CFDictionary, nil)
+        guard add == errSecSuccess || add == errSecDuplicateItem else { throw failure(add) }
+        let settings: [[String: Any]] = [[kSecTrustSettingsResult as String: SecTrustSettingsResult.trustRoot.rawValue]]
+        let status = SecTrustSettingsSetTrustSettings(cert, .user, settings as CFArray)
+        guard status == errSecSuccess else { throw failure(status) }
+    }
+
+    static func untrustCA() {
+        guard let cert = try? caCertificate() else { return }
+        SecTrustSettingsRemoveTrustSettings(cert, .user)
+        SecItemDelete([kSecClass as String: kSecClassCertificate, kSecValueRef as String: cert] as CFDictionary)
+    }
+
+    private static func caCertificate() throws -> SecCertificate {
+        let pem = try String(contentsOf: LocalCertificates.caCert, encoding: .utf8)
+        let base64 = pem.components(separatedBy: "\n").filter { !$0.hasPrefix("-----") }.joined()
+        guard let der = Data(base64Encoded: base64), let cert = SecCertificateCreateWithData(nil, der as CFData) else {
+            throw LocalCertificates.Failure(message: "The local certificate is damaged. Remove Setup and set it up again.")
+        }
+        return cert
+    }
+
+    private static func failure(_ status: OSStatus) -> Error {
+        if status == errSecAuthFailed || status == errAuthorizationCanceled || status == errSecUserCanceled { return Cancelled() }
+        let text = SecCopyErrorMessageString(status, nil) as String? ?? "error \(status)"
+        return LocalCertificates.Failure(message: "macOS didn't trust the local certificate: \(text)")
     }
 
     /// Removes everything `install` added, with one password prompt.
@@ -88,10 +136,10 @@ enum LocalDomainSetup {
             lines += ["launchctl bootout system/\(label) 2>/dev/null || true", "rm -f \(daemonPath(label))"]
         }
         lines += ["grep -q 'port \(LocalDNS.port)' \(resolverPath) 2>/dev/null && rm -f \(resolverPath) || true"]
-        if FileManager.default.fileExists(atPath: LocalCertificates.caCert.path) {
-            lines += ["security remove-trusted-cert -d \(q(LocalCertificates.caCert.path)) 2>/dev/null || true",
-                      "security delete-certificate -c \(q(LocalCertificates.caName)) /Library/Keychains/System.keychain 2>/dev/null || true"]
-        }
+        untrustCA()
+        let needsAdmin = FileManager.default.fileExists(atPath: daemonPath(httpsLabel))
+            || (try? String(contentsOfFile: resolverPath, encoding: .utf8))?.contains("port \(LocalDNS.port)") == true
+        guard needsAdmin else { return }
         try runAsAdmin(lines.joined(separator: "; "))
     }
 

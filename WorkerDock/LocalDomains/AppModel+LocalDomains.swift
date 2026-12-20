@@ -36,7 +36,7 @@ extension AppModel {
 
     /// True when addresses work: the CA is trusted and, for .test, lookups reach WorkerDock.
     var localDomainsReady: Bool {
-        settings.localDomains && localStatus.caTrusted && (localTLD == "localhost" || localStatus.resolverOurs) && localProxy.isRunning
+        settings.localDomains && localStatus.ready(tld: localTLD) && localProxy.isRunning
     }
 
     /// https://dash.test, or with WorkerDock's own port when another app holds 443.
@@ -109,6 +109,16 @@ extension AppModel {
         localBusy = true
         localError = nil
         let tld = localTLD
+        // The trust step shows macOS's own dialog, which needs the main thread and an active app.
+        do {
+            try LocalCertificates.ensureCA()
+            NSApp.activate(ignoringOtherApps: true)
+            if !LocalDomainSetup.caIsTrusted() { try LocalDomainSetup.trustCA() }
+        } catch is LocalDomainSetup.Cancelled {
+            localBusy = false; return
+        } catch {
+            localBusy = false; localError = error.localizedDescription; return
+        }
         Task.detached(priority: .userInitiated) { [weak self] in
             var message: String?
             do { try LocalDomainSetup.install(tld: tld) }

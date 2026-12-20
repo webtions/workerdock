@@ -250,8 +250,8 @@ struct LocalAddressRows: View {
              : "Open running projects at \(example) instead of localhost and a port. Setup asks for your password once, to trust \(AppInfo.name)'s local certificate and let it answer on ports 443 and 80.")
             .font(.caption).foregroundStyle(.secondary)
 
-        if tld == "test" && st.resolverTaken {
-            Label("Another app (often Herd or Valet) already handles .test addresses on this Mac. Choose .localhost, or turn off .test in that app.",
+        if tld == "test" && st.resolverTaken && !st.testResolvesLocally {
+            Label("Another app's .test setting doesn't point to this Mac. Choose .localhost, or remove /etc/resolver/test.",
                   systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
         }
         if let owner = st.port443Owner {
@@ -263,7 +263,7 @@ struct LocalAddressRows: View {
         }
 
         HStack {
-            if !installed || (tld == "test" && !st.resolverOurs && !st.resolverTaken) || (!st.portsInstalled && st.port443Owner == nil) {
+            if !installed || (tld == "test" && !st.testResolvesLocally && !st.resolverTaken) || (!st.portsInstalled && st.port443Owner == nil) {
                 Button(installed ? "Finish Setup…" : "Set Up…") { model.setUpLocalDomains() }
                     .disabled(model.localBusy)
             }
